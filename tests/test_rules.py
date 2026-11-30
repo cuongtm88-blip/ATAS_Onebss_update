@@ -869,6 +869,35 @@ def test_vietnam_cable_television_customer_uses_bca_routes_without_project_label
     assert match.rule_name == "Quy tắc Tổng Công Ty Truyền Hình Cáp Việt Nam"
 
 
+@pytest.mark.parametrize("service_group", [
+    "Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng",
+])
+def test_saigontourist_rule_routes_to_duong_for_requested_service_groups(service_group):
+    rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
+    ticket = Ticket(
+        "GD-SAIGONTOURIST", "TB-SAIGONTOURIST", "Fiber",
+        customer_name="TRUYỀN HÌNH CÁP SAIGONTOURIST",
+    )
+
+    match = match_project_rule(rules, ticket, service_group)
+
+    assert match is not None
+    assert match.assignee == "Nguyễn Hoàng Dương"
+    assert match.project_name == ""
+    assert match.is_project is False
+    assert match.rule_name == "Quy tắc TRUYỀN HÌNH CÁP SAIGONTOURIST"
+
+
+def test_saigontourist_rule_does_not_match_other_service_groups():
+    rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
+    ticket = Ticket(
+        "GD-SAIGONTOURIST", "TB-SAIGONTOURIST", "Fiber",
+        customer_name="TRUYỀN HÌNH CÁP SAIGONTOURIST",
+    )
+
+    assert match_project_rule(rules, ticket, "Voice Brandname") is None
+
+
 def test_hnth_customer_rule_requires_matching_note():
     rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
     ticket = Ticket(

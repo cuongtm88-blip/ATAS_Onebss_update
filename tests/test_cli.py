@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import ats_onebss.cli as cli
-from ats_onebss.models import Member, ServiceRule, Ticket
+from ats_onebss.models import Member, ProjectRule, ServiceRule, Ticket
 
 
 def test_parser_accepts_multiple_excluded_members():
@@ -302,6 +302,64 @@ def test_collect_plan_manual_override_routes_voice_ticket_with_unknown_vip(
     assert len(assignments) == 1
     assert assignments[0].assignees == ("Lê Đức Tuấn",)
     assert assignments[0].manual_override is True
+
+
+def test_collect_plan_allows_configured_nonmember_customer_route(monkeypatch):
+    rules = [ServiceRule(
+        7, "Fiber", Decimal("17"), "",
+        (Member("Ngô Thị Minh Phương", "Nhóm 1", "Chính"),),
+        service_group="Fiber",
+    )]
+    project_rule = ProjectRule(
+        name="Quy tắc TRUYỀN HÌNH CÁP SAIGONTOURIST",
+        contains="TRUYỀN HÌNH CÁP SAIGONTOURIST",
+        match_fields=("customer_name",),
+        priority=110,
+        fixed_assignee="Nguyễn Hoàng Dương",
+        required_service_groups=("Fiber",),
+        is_project=False,
+        allow_assignee_outside_group=True,
+    )
+    monkeypatch.setattr(cli, "load_rules", lambda _path: rules)
+    monkeypatch.setattr(cli, "load_project_rules", lambda _path: [project_rule])
+    ticket = Ticket(
+        "GD-SAIGONTOURIST", "TB-SAIGONTOURIST", "Fiber",
+        customer_name="TRUYỀN HÌNH CÁP SAIGONTOURIST",
+    )
+
+    class Client:
+        async def visible_tickets(self, *, refresh):
+            return [ticket]
+
+        async def enrich_ticket_details(self, tickets, _projects, _rules):
+            return tickets
+
+    class FakeLedger:
+        def pending_project_routes(self):
+            return {}
+
+        def manual_overrides(self):
+            return {}
+
+        def service_assignments(self, _year, _month):
+            return {}
+
+        def cohort_assignees(self):
+            return {}
+
+    config = SimpleNamespace(
+        rules_file="rules.xlsx", project_rules_file="projects.toml",
+        excluded_members=(), use_backup_members=False,
+        member_target_ratios={}, timezone="Asia/Ho_Chi_Minh",
+    )
+    assignments, skipped, _ = asyncio.run(cli.collect_plan(
+        config, Client(), FakeLedger(), balance_scores={},
+    ))
+
+    assert skipped == []
+    assert len(assignments) == 1
+    assert assignments[0].assignees == ("Nguyễn Hoàng Dương",)
+    assert assignments[0].project_name == ""
 
 
 def test_unique_tickets_keeps_only_one_visible_duplicate_per_cycle():

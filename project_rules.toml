@@ -4,6 +4,16 @@
 # sẽ kiểm tra Địa chỉ LĐ trước, rồi tự dự phòng bằng Tỉnh LĐ.
 
 [[projects]]
+name = "Quy tắc TRUYỀN HÌNH CÁP SAIGONTOURIST"
+priority = 110
+is_project = false
+match_fields = ["customer_name"]
+contains = "TRUYỀN HÌNH CÁP SAIGONTOURIST"
+fixed_assignee = "Nguyễn Hoàng Dương"
+required_service_groups = ["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng"]
+allow_assignee_outside_group = true
+
+[[projects]]
 name = "Đài THVN"
 priority = 100
 required_service_groups = ["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp"]

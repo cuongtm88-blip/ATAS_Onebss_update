@@ -47,6 +47,7 @@ class ProjectRule:
     fixed_assignees: tuple[str, ...] = ()
     required_service_groups: tuple[str, ...] = ()
     is_project: bool = True
+    allow_assignee_outside_group: bool = False
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class ProjectMatch:
     assignees: tuple[str, ...] = ()
     is_project: bool = True
     rule_name: str = ""
+    allow_assignee_outside_group: bool = False
 
 
 @dataclass(frozen=True)

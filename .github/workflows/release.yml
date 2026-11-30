@@ -49,6 +49,9 @@ jobs:
           grep -q '^read_batch_size = 20$' "$extracted/Contents/Resources/config.toml"
           grep -q '^read_batch_threshold = 50$' "$extracted/Contents/Resources/config.toml"
           grep -q 'Cục Tin Học Và Thống Kê Tài Chính' "$extracted/Contents/Resources/project_rules.toml"
+          grep -q 'TRUYỀN HÌNH CÁP SAIGONTOURIST' "$extracted/Contents/Resources/project_rules.toml"
+          grep -q 'allow_assignee_outside_group = true' "$extracted/Contents/Resources/project_rules.toml"
+          grep -q 'required_service_groups = \["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng"\]' "$extracted/Contents/Resources/project_rules.toml"
           uv run python -c 'from ats_onebss.rules import load_rules; from pathlib import Path; import sys; rules=load_rules(Path(sys.argv[1])); assert len(rules) == 69; print(f"Verified packaged rules: {len(rules)}")' "$extracted/Contents/Resources/assignment_rules.xlsx"
           uv run python - "$extracted" <<'PY'
           from pathlib import Path
@@ -72,6 +75,15 @@ jobs:
                           if found:
                               return found
                   return None
+
+              def contains_constant(code, value):
+                  if not isinstance(code, types.CodeType):
+                      return False
+                  return value in code.co_consts or any(
+                      contains_constant(item, value)
+                      for item in code.co_consts
+                      if isinstance(item, types.CodeType)
+                  )
 
               collect_plan = find_code(archive.extract("ats_onebss.cli"), "collect_plan")
               plan_assignments = find_code(
@@ -110,6 +122,11 @@ jobs:
                   | set(collect_plan.co_freevars)
               ) if collect_plan else set()
               assert "planner_skips" in collect_names
+              assert "allow_assignee_outside_group" in collect_plan.co_names
+              assert contains_constant(
+                  find_code(rules_module, "load_project_rules"),
+                  "allow_assignee_outside_group",
+              )
               assert plan_assignments and "skipped_reasons" in plan_assignments.co_varnames
               assert find_code(attendance, "default_leave_deduction_percent")
               availability = find_code(attendance, "monthly_availability_ratios")
@@ -214,5 +231,6 @@ jobs:
             - Phục hồi Chromium khi tab Google Sheets crash trong lúc đồng bộ lịch, sau đó tiếp tục mở OneBSS.
             - Phiếu SMS Brandname có Kiểu lắp đặt “Tạo đơn hàng trả trước” được giao cố định cho Lê Đức Tuấn, không phụ thuộc VIP xử lý.
             - Chỉ định thủ công phiếu chưa giao được ưu tiên trước lịch sử người nhận cũ trên Google Sheet.
+            - Quy tắc TRUYỀN HÌNH CÁP SAIGONTOURIST giao phiếu thuộc Fiber, Mega NT, Mega LT và Kênh Thuê Riêng cho Nguyễn Hoàng Dương, không ghi là dự án.
             - Mục tiêu tải theo lịch nghỉ chỉ giảm từ ngày nghỉ thực tế; ngày nghỉ tương lai chưa làm giảm mục tiêu.
             - Sửa xóa lịch nghỉ theo đúng bản ghi gốc khi danh sách đang lọc theo tháng.

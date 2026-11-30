@@ -131,6 +131,9 @@ def load_project_rules(path: str | Path | None) -> list[ProjectRule]:
                 fixed_assignees=fixed_assignees,
                 required_service_groups=required_service_groups,
                 is_project=is_project,
+                allow_assignee_outside_group=bool(
+                    item.get("allow_assignee_outside_group", False)
+                ),
             )
             for contains in contains_values
         )
@@ -158,12 +161,13 @@ def match_project_rule(
             return ProjectMatch(
                 rule.name if rule.is_project else "",
                 rule.fixed_assignees[0], rule.fixed_assignees,
-                rule.is_project, rule.name,
+                rule.is_project, rule.name, rule.allow_assignee_outside_group,
             )
         if rule.fixed_assignee:
             return ProjectMatch(
                 rule.name if rule.is_project else "", rule.fixed_assignee,
                 (rule.fixed_assignee,), rule.is_project, rule.name,
+                rule.allow_assignee_outside_group,
             )
         route_fields = [rule.route_field]
         # Every routed project uses Địa chỉ LĐ first. If that text does not
@@ -188,6 +192,7 @@ def match_project_rule(
                     return ProjectMatch(
                         rule.name if rule.is_project else "", route.assignee,
                         (route.assignee,), rule.is_project, rule.name,
+                        rule.allow_assignee_outside_group,
                     )
         shown_value = getattr(ticket, rule.route_field, "")
         raise RuleError(

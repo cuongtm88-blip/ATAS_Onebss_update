@@ -394,8 +394,9 @@ async def collect_plan(
                             raise RuleError(
                                 f"{route_label}: nhân sự phụ trách đang nghỉ phép"
                             )
-                        for assignee in available:
-                            member_group(rules, assignee, rule)
+                        if not project.allow_assignee_outside_group:
+                            for assignee in available:
+                                member_group(rules, assignee, rule)
                     else:
                         eligible_members(
                             rule, ticket, config.use_backup_members,

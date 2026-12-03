@@ -115,9 +115,9 @@ def load_config(path: str | Path) -> Config:
     if read_batch_size is None and "1giulYOsX2gjqmgrLqk9fyiOePNhMe-lJ6IIm8cBDBZI" in sheet["url"]:
         # Existing Miền Bắc installs keep their Application Support config
         # between updates; supply the new behavior without replacing user data.
-        read_batch_size = onebss.get("batch_size", 20)
+        read_batch_size = 5
         if read_batch_threshold is None:
-            read_batch_threshold = 50
+            read_batch_threshold = 19
     return Config(
         root=root,
         onebss_url=onebss["url"],

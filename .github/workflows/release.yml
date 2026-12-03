@@ -46,8 +46,8 @@ jobs:
           test -f "$extracted/Contents/Resources/project_rules.toml"
           ! find "$extracted" -iname 'Giao phiếu_demo2.xlsx' -print -quit | grep -q .
           grep -q '^file = "Giao phiếu.xlsx"$' "$extracted/Contents/Resources/config.toml"
-          grep -q '^read_batch_size = 20$' "$extracted/Contents/Resources/config.toml"
-          grep -q '^read_batch_threshold = 50$' "$extracted/Contents/Resources/config.toml"
+          grep -q '^read_batch_size = 5$' "$extracted/Contents/Resources/config.toml"
+          grep -q '^read_batch_threshold = 19$' "$extracted/Contents/Resources/config.toml"
           grep -q 'Cục Tin Học Và Thống Kê Tài Chính' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'TRUYỀN HÌNH CÁP SAIGONTOURIST' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'allow_assignee_outside_group = true' "$extracted/Contents/Resources/project_rules.toml"

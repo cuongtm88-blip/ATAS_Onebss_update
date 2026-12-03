@@ -25,3 +25,18 @@ def test_legacy_runtime_config_adds_reassignment_column_without_replacing_settin
     assert config.read_batch_size == 5
     assert config.read_batch_threshold == 19
     assert config.allow_outside_working_hours is False
+
+
+def test_legacy_north_config_uses_five_ticket_read_windows(tmp_path):
+    source = Path(__file__).parents[1] / "config.toml"
+    content = source.read_text(encoding="utf-8")
+    content = content.replace("read_batch_size = 5\n", "")
+    content = content.replace("read_batch_threshold = 19\n", "")
+    runtime_config = tmp_path / "config.toml"
+    runtime_config.write_text(content, encoding="utf-8")
+
+    config = load_config(runtime_config)
+
+    assert config.batch_size == 20
+    assert config.read_batch_size == 5
+    assert config.read_batch_threshold == 19

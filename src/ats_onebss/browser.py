@@ -19,10 +19,11 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from playwright.async_api import BrowserContext, Locator, Page, async_playwright
+from openpyxl import load_workbook
 
 from .calendar_sync import HEADER
 from .config import Config
-from .models import Assignment, ProjectRule, ServiceRule, Ticket
+from .models import Assignment, ProjectRule, ServiceRule, SheetBalance, SheetBalanceError, Ticket
 from .rules import RuleError, match_rule, member_score_key
 from .text import normalize, ticket_identity, unaccent
 
@@ -2248,12 +2249,72 @@ class GoogleSheetClient:
             _sheet_assignment_index([(current_name, current_rows)]),
             service_assignments,
         )
-        scores = _sheet_month_scores(current_rows, score_member_names)
+        scores = await self.read_month_balance(current_name)
         print(
             f"Đã đọc Google Sheet làm dữ liệu chuẩn: {len(assignments)} mã phiếu, "
-            f"{len(scores)} nhân sự có điểm tháng."
+            f"{len(scores.ratios)} vị trí nhân sự có tỷ lệ tháng."
         )
         return assignments, scores
+
+    async def read_month_balance(self, current_name: str | None = None) -> SheetBalance:
+        """Read the actual names, points and row 5 ratios from the same columns."""
+        current_name = current_name or _sheet_name_for_timestamp(
+            "", self.session.config.sheet_name_template, self.session.config.timezone
+        )
+        assert self.session.context
+        sheet_id = self.session.config.sheet_url.split('/d/', 1)[1].split('/', 1)[0]
+        response = await self.session.context.request.get(
+            f'https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx'
+        )
+        if not response.ok:
+            raise RuntimeError(f'Không đọc được điểm Google Sheet (HTTP {response.status})')
+        workbook = load_workbook(io.BytesIO(await response.body()), read_only=True, data_only=True)
+        try:
+            exported_name = re.sub(r'[\\/*?:\[\]]', '', current_name)
+            matching = [s for s in workbook.worksheets if normalize(s.title) == normalize(exported_name)]
+            if len(matching) != 1:
+                raise SheetBalanceError(f'Không xác định được tab điểm {current_name} trong bản xuất Google Sheet')
+            score_rows = [[str(value if value is not None else '') for value in row]
+                          for row in matching[0].iter_rows(min_row=2, max_row=5, values_only=True)]
+            if len(score_rows) != 4 or unaccent(score_rows[0][0]) != 'nhan su thuc hien' or unaccent(score_rows[2][0]) != 'diem quy doi' or unaccent(score_rows[3][0]) != 'ti le thuc hien trong nhom':
+                raise SheetBalanceError('Không xác định được hàng nhân sự, điểm hoặc tỷ lệ dòng 5 trên Google Sheet')
+            names, points = score_rows[0], score_rows[2]
+            if any(value.strip() and (i >= len(names) or not names[i].strip())
+                   for i, value in enumerate(points[1:19], start=1)):
+                raise SheetBalanceError('Thiếu tên nhân sự tại cột có điểm trên Google Sheet')
+            for i, name in enumerate(names[1:19], start=1):
+                if not name.strip():
+                    continue
+                try:
+                    value = Decimal(points[i].strip().replace(' ', '').replace(',', '.'))
+                    if not value.is_finite():
+                        raise InvalidOperation
+                except (IndexError, InvalidOperation):
+                    raise SheetBalanceError(f'Điểm Google Sheet không hợp lệ cho {name} ở cột {i + 1}') from None
+            ratios: dict[str, Decimal] = {}
+            for i, name in enumerate(names[1:19], start=1):
+                if not name.strip():
+                    continue
+                try:
+                    raw_ratio = score_rows[3][i].strip().replace(' ', '').replace(',', '.')
+                    ratio = Decimal(raw_ratio.rstrip('%'))
+                    if raw_ratio.endswith('%'):
+                        ratio /= 100
+                    if not ratio.is_finite() or ratio < 0:
+                        raise InvalidOperation
+                except (IndexError, InvalidOperation):
+                    raise SheetBalanceError(f'Tỷ lệ dòng 5 không hợp lệ cho {name} ở cột {i + 1}') from None
+                group = 'Nhóm 1' if i <= 14 else 'Nhóm 2'
+                key = member_score_key(group, name)
+                if key in ratios:
+                    raise SheetBalanceError(f'Trùng nhân sự {name} trong {group} trên Google Sheet')
+                ratios[key] = ratio
+            scores = _sheet_month_scores(score_rows[:3])
+            if not scores:
+                raise SheetBalanceError('Không đọc được điểm nhân sự trên Google Sheet')
+            return SheetBalance(scores, ratios)
+        finally:
+            workbook.close()
 
     async def append(self, assignments: Iterable[Assignment]) -> None:
         grouped: dict[str, tuple[list[list[str]], list[str]]] = {}

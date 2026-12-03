@@ -5,8 +5,8 @@ headless = false
 browser_channel = "chrome"
 task = "Kiểm tra và xử lý"
 batch_size = 20
-read_batch_size = 20
-read_batch_threshold = 50
+read_batch_size = 5
+read_batch_threshold = 19
 timeout_ms = 30000
 
 [rules]
@@ -15,7 +15,6 @@ projects_file = "project_rules.toml"
 use_backup_members = true
 
 [balance.member_target_ratios]
-"Lương Tuấn Thanh" = 1.10
 "Đào Anh Vũ" = 1.10
 "Nguyễn Hoàng Dương" = 1.10
 "Đoàn Hải Hà" = 1.05

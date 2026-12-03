@@ -1,9 +1,44 @@
 from decimal import Decimal
 
-from ats_onebss.models import Member, ProjectRoute, ProjectRule, ServiceRule, Ticket
+from ats_onebss.models import Member, ProjectRoute, ProjectRule, ServiceRule, SheetBalance, Ticket
 from ats_onebss.planner import plan_assignments
 from ats_onebss.rules import member_score_key
 from ats_onebss.text import assignment_cohort_key
+
+
+def test_sheet_ratios_override_point_order_and_plan_one_ticket():
+    rule = ServiceRule(3, "Fiber", Decimal(17), "", (
+        Member("An", "Nhóm 1", "Chính"), Member("Bình", "Nhóm 1", "Chính")))
+    balance = SheetBalance({"An": Decimal(5), "Bình": Decimal(100)}, {
+        member_score_key("Nhóm 1", "An"): Decimal("2.0"),
+        member_score_key("Nhóm 1", "Bình"): Decimal("0.6")})
+    result = plan_assignments([Ticket("A", "1", "Fiber"), Ticket("B", "2", "Fiber")], [rule], initial_scores=balance)
+    assert len(result) == 1 and result[0].assignees == ("Bình",)
+
+
+def test_sheet_ratio_is_adjusted_for_attendance_and_uses_group_specific_value():
+    rule = ServiceRule(3, "Fiber", Decimal(17), "", (
+        Member("Lê Đức Tuấn", "Nhóm 1", "Chính"), Member("An", "Nhóm 1", "Chính")))
+    balance = SheetBalance({}, {
+        member_score_key("Nhóm 1", "Lê Đức Tuấn"): Decimal("0.75"),
+        member_score_key("Nhóm 2", "Lê Đức Tuấn"): Decimal("0.1"),
+        member_score_key("Nhóm 1", "An"): Decimal("0.8")})
+    result = plan_assignments([Ticket("A", "1", "Fiber")], [rule], initial_scores=balance, member_target_ratios={"Lê Đức Tuấn": Decimal("0.9")})
+    assert result[0].assignees == ("An",)
+
+
+def test_percentage_service_keeps_its_own_routing_with_sheet_balance():
+    rule = ServiceRule(3, "SIP", Decimal(17), "", (
+        Member("An", "Nhóm 1", "Chính", Decimal("0.3")),
+        Member("Bình", "Nhóm 1", "Chính", Decimal("0.6")),
+        Member("Chi", "Nhóm 1", "Chính", Decimal("0.1"))), sheet_service="SIP")
+    balance = SheetBalance({}, {
+        member_score_key("Nhóm 1", "An"): Decimal("0.01"),
+        member_score_key("Nhóm 1", "Bình"): Decimal("9"),
+        member_score_key("Nhóm 1", "Chi"): Decimal("9")})
+    owners = {"g1|t1": "An", "g2|t2": "Bình", "g3|t3": "Bình", "g4|t4": "Chi", "g5|t5": "An"}
+    result = plan_assignments([Ticket("NEW", "TB", "SIP")], [rule], initial_scores=balance, service_assignments={"SIP": owners})
+    assert result[0].assignees == ("Bình",)
 
 
 def test_sms_brandname_prepaid_order_always_goes_to_le_duc_tuan_without_vip():

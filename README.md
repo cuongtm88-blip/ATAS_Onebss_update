@@ -179,8 +179,8 @@ nhất theo tỷ lệ tải tháng đã chuẩn hóa theo nhóm nhân sự.
   Tuấn vẫn được xét cho dịch vụ của cả hai nhóm nhưng điểm tải tháng của anh ấy
   được so với nhóm gốc Nhóm 2.
 - Mức tải chuẩn hóa có tính hệ số cá nhân trong
-  `[balance.member_target_ratios]`: Lương Tuấn Thanh, Đào Anh Vũ và Nguyễn Hoàng
-  Dương có hệ số 1.10; Đoàn Hải Hà và Nguyễn Duy Thành có hệ số 1.05; tất cả
+  `[balance.member_target_ratios]`: Đào Anh Vũ và Nguyễn Hoàng Dương có hệ số
+  1.10; Đoàn Hải Hà và Nguyễn Duy Thành có hệ số 1.05; tất cả
   nhân sự còn lại mặc định 1.00. App chia điểm tháng cho điểm trung bình nhóm và
   hệ số cá nhân để so tải giữa hai nhóm.
 - Các phiếu thường cùng `Tên KH` + `Địa chỉ LĐ` + dịch vụ được gom về một nhân

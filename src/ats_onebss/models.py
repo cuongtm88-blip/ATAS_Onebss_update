@@ -4,6 +4,18 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 
+class SheetBalanceError(RuntimeError):
+    """The Sheet balance data is unsafe to use for dispatch."""
+
+
+class SheetBalance(dict[str, Decimal]):
+    """Current sheet points and row 5 ratios, indexed by sheet column/group."""
+
+    def __init__(self, scores: dict[str, Decimal], ratios: dict[str, Decimal]):
+        super().__init__(scores)
+        self.ratios = ratios
+
+
 @dataclass(frozen=True)
 class Member:
     name: str

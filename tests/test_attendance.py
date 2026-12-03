@@ -73,6 +73,21 @@ def test_custom_daily_deduction_percent_adjusts_monthly_target():
     )["Nhân viên A"] == Decimal("0.95")
 
 
+def test_calendar_accepts_comma_decimal_from_sheet_locale():
+    calendar = validate_calendar({
+        "overrides": [],
+        "leave": [{
+            "member": "Phạm Thị Duyên",
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-04",
+            "session": "full",
+            "deduction_percent": "4,347826",
+        }],
+    })
+
+    assert calendar["leave"][0]["deduction_percent"] == "4.347826"
+
+
 def test_custom_half_day_deduction_is_half_of_daily_percent():
     calendar = validate_calendar({
         "overrides": [],

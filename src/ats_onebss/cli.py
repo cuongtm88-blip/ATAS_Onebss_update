@@ -26,7 +26,7 @@ from .config import Config, load_config
 from .credentials import load_credentials
 from .dashboard import DashboardClient
 from .ledger import Ledger
-from .models import Assignment, Ticket
+from .models import Assignment, SheetBalance, SheetBalanceError, Ticket
 from .planner import plan_assignments
 from .regions import RegionError, load_regions
 from .rules import (
@@ -433,6 +433,7 @@ async def collect_plan(
         manual_assignees,
         monthly_service_assignments,
         planner_skips,
+        5 if isinstance(balance_scores, SheetBalance) and len(tickets) >= 20 else 1,
     )
     skipped.extend(
         (ticket, reason)
@@ -893,10 +894,22 @@ async def process_available(
             current_keys = getattr(sheet_assignees, "current_keys", None)
             if current_keys is not None:
                 current_keys.add(identity)
-            if not assignment.sheet_existing:
+            service_index = getattr(sheet_assignees, "service_assignments", None)
+            if service_index is not None:
+                for service_name, owners in service_index.items():
+                    if normalize(service_name) == normalize(assignment.sheet_service):
+                        owners[identity] = assignment.assignees[-1]
+            if not assignment.sheet_existing and not isinstance(balance_scores, SheetBalance):
                 share = assignment.points_per_person
                 for assignee in assignment.assignees:
                     balance_scores[assignee] = balance_scores.get(assignee, 0) + share
+        if isinstance(balance_scores, SheetBalance):
+            # Sheet formulas are authoritative, including any manual changes.
+            # Refresh after the successful write before planning the next ticket.
+            refreshed = await sheet.read_month_balance()
+            balance_scores.clear()
+            balance_scores.update(refreshed)
+            balance_scores.ratios = refreshed.ratios
         if dashboard.enabled:
             await dashboard.heartbeat()
             await process_reassignment_command(
@@ -1266,6 +1279,10 @@ async def command_watch(config: Config) -> None:
                 next_automatic_cycle = (
                     asyncio.get_running_loop().time() + interval_seconds
                 )
+              except SheetBalanceError as error:
+                print(f"Dừng giao phiếu: {error}. Hãy kiểm tra Google Sheet rồi chạy lại.")
+                await notify_telegram_error(telegram, "Dừng giao phiếu vì dữ liệu cân bằng tải không hợp lệ", error)
+                raise
               except Exception as error:
                 print(
                     f"Chu kỳ gặp lỗi: {error}. "

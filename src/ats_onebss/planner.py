@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 import re
 
-from .models import Assignment, ProjectRule, ServiceRule, Ticket
+from .models import Assignment, ProjectRule, ServiceRule, SheetBalance, SheetBalanceError, Ticket
 from .rules import (
     RuleError,
     canonical_member_name,
@@ -41,6 +41,7 @@ def plan_assignments(
     manual_assignees: dict[str, str] | None = None,
     service_assignments: dict[str, dict[str, str]] | None = None,
     skipped_reasons: dict[str, str] | None = None,
+    max_sheet_balance_assignments: int = 1,
 ) -> list[Assignment]:
     scores = {
         normalize(name): Decimal(str(value))
@@ -50,6 +51,7 @@ def plan_assignments(
         normalize(name): Decimal(str(value))
         for name, value in (member_target_ratios or {}).items()
     }
+    sheet_ratios = initial_scores.ratios if isinstance(initial_scores, SheetBalance) else None
     if any(value <= 0 for value in target_ratios.values()):
         raise ValueError("Hệ số mục tiêu của nhân sự phải lớn hơn 0")
     excluded_names = tuple(
@@ -108,6 +110,14 @@ def plan_assignments(
     def adjusted_load(name: str, rule: ServiceRule, group_hint: str = "") -> Decimal:
         """Compare monthly load against peers in this ticket's service group."""
         group = candidate_group(name, rule, group_hint)
+        if sheet_ratios is not None:
+            key = member_score_key(group, name) if group else ""
+            if key not in sheet_ratios:
+                raise SheetBalanceError(
+                    f"Không có tỷ lệ dòng 5 trên Google Sheet cho {name} "
+                    f"trong {group or 'nhóm chưa xác định'}"
+                )
+            return sheet_ratios[key] / target_ratios.get(normalize(name), Decimal(1))
         group_key = normalize(unaccent(group)) if group else ""
         group_names = member_names_by_group.get(group_key, set())
         average = (
@@ -125,6 +135,8 @@ def plan_assignments(
         pick_key: tuple[str, tuple[str, ...]],
         group_hint: str = "",
     ) -> str:
+        if len(members) == 1:
+            return members[0]
         lowest = min(adjusted_load(name, rule, group_hint) for name in members)
         tied = [
             name for name in members
@@ -641,4 +653,8 @@ def plan_assignments(
                     counts[key] = counts.get(key, 0) + 1
                 identities.add(identity)
         result.append(assignment)
+        # The sheet may use arbitrary formulas. Re-read it after committing
+        # each ticket instead of estimating how row 5 changes in a large plan.
+        if sheet_ratios is not None and len(result) >= max(1, max_sheet_balance_assignments):
+            break
     return result

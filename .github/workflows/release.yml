@@ -134,6 +134,8 @@ jobs:
               assert availability and "deduction_percent" in availability.co_consts
               assert "effective_date" in availability.co_cellvars
               assert validate_calendar and "deduction_percent" in validate_calendar.co_consts
+              assert validate_calendar and "percent_text" in validate_calendar.co_varnames
+              assert validate_calendar and "replace" in validate_calendar.co_names
               dialog_init = find_code(attendance_ui, "__init__")
               table_filter = find_code(attendance_ui, "_refresh_leave_table")
               refresh_tables = find_code(attendance_ui, "_refresh_tables")
@@ -234,3 +236,4 @@ jobs:
             - Quy tắc TRUYỀN HÌNH CÁP SAIGONTOURIST giao phiếu thuộc Fiber, Mega NT, Mega LT và Kênh Thuê Riêng cho Nguyễn Hoàng Dương, không ghi là dự án.
             - Mục tiêu tải theo lịch nghỉ chỉ giảm từ ngày nghỉ thực tế; ngày nghỉ tương lai chưa làm giảm mục tiêu.
             - Sửa xóa lịch nghỉ theo đúng bản ghi gốc khi danh sách đang lọc theo tháng.
+            - Sửa đồng bộ mức trừ ngày công khi Google Sheets trả số thập phân theo dấu phẩy.

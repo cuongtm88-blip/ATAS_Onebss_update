@@ -261,7 +261,7 @@ def test_voice_brandname_unknown_vip_is_rejected():
 def test_current_score_member_names_include_configured_dispatcher_services():
     rules_file = Path(__file__).parents[1] / "Giao phiếu.xlsx"
     names = load_score_member_names(rules_file)
-    assert len(names) == 18
+    assert len(names) == 19
     assert any("Cường" in name or "Cường" in name for name in names)
 
 
@@ -283,6 +283,7 @@ def test_current_workbook_has_requested_fourteen_and_four_member_groups():
         "Vũ Thế Ninh", "Đặng Văn Minh", "Đào Anh Vũ", "Đoàn Hải Hà",
         "Nguyễn Duy Thành", "Ngô Thị Minh Phương", "Lê Đức Vinh", "Lê Đức Tuấn",
         "Trâ\u0300n Ma\u0323nh Cươ\u0300ng", "Nguyễn Hoàng Dương", "Trần Thị Thu Hằng",
+        "Phạm Thị Duyên",
     }
     assert group_2 == {
         "Lê Đức Tuấn", "Đỗ Thị Thu Trang", "Ngô Thùy Trang",
@@ -293,7 +294,6 @@ def test_current_workbook_has_requested_fourteen_and_four_member_groups():
 def test_current_config_has_requested_member_target_ratios():
     config = load_config(Path(__file__).parents[1] / "config.toml")
     assert config.member_target_ratios == {
-        "Lương Tuấn Thanh": Decimal("1.10"),
         "Đào Anh Vũ": Decimal("1.10"),
         "Nguyễn Hoàng Dương": Decimal("1.10"),
         "Đoàn Hải Hà": Decimal("1.05"),
@@ -380,10 +380,10 @@ def test_current_percentage_rows_sum_to_100_and_keep_fixed_group_roster():
         for group in {member.group for rule in rules for member in rule.members}
     }
 
-    assert len(group_members[normalize("Nhóm 1")]) == 14
+    assert len(group_members[normalize("Nhóm 1")]) == 15
     assert len(group_members[normalize("Nhóm 2")]) == 4
     # Lê Đức Tuấn is two separate scoring seats, one in each group.
-    assert len(names) == 18
+    assert len(names) == 19
 
 
 def test_canonical_member_name_accepts_unique_vietnamese_tone_typo():

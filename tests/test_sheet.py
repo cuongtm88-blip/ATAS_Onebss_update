@@ -1,7 +1,10 @@
 import asyncio
+import io
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+import pytest
+from openpyxl import Workbook
 
 from ats_onebss.browser import (
     GoogleSheetClient,
@@ -151,6 +154,63 @@ def test_sheet_month_scores_keeps_dual_group_member_totals_separate():
 
     assert scores[member_score_key("Nhóm 1", "Lê Đức Tuấn")] == Decimal("12")
     assert scores[member_score_key("Nhóm 2", "Lê Đức Tuấn")] == Decimal("15")
+
+
+def test_assignment_source_uses_sheet_columns_not_excel_order():
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Tháng 122026"
+    names = ["Phương", "Vinh", "Hằng"] + [f"NV {i}" for i in range(4, 19)]
+    names[11] = names[14] = "Tuấn"
+    sheet.append(["Tiêu đề"])
+    sheet.append(["Nhân sự thực hiện", *names])
+    sheet.append(["Tổng phiếu giao", *([0] * 18)])
+    sheet.append(["Điểm quy đổi", 17, 816, 258, *range(4, 19)])
+    sheet.append(["Tỉ lệ thực hiện trong nhóm", "4,85%", 2.3268, 0.7357, *([1] * 15)])
+    payload = io.BytesIO()
+    workbook.save(payload)
+    response = SimpleNamespace(ok=True, body=AsyncMock(return_value=payload.getvalue()))
+    session = SimpleNamespace(
+        config=SimpleNamespace(sheet_name_template="Tháng {month}/{year}", timezone="Asia/Ho_Chi_Minh", sheet_url="https://docs.google.com/spreadsheets/d/id/edit"),
+        context=SimpleNamespace(request=SimpleNamespace(get=AsyncMock(return_value=response))),
+    )
+    client = GoogleSheetClient(session)
+    client.page = SimpleNamespace(locator=Mock(return_value=SimpleNamespace(all_inner_texts=AsyncMock(return_value=[]))))
+    client.export_rows = AsyncMock(return_value=[])
+    with patch("ats_onebss.browser._sheet_name_for_timestamp", return_value="Tháng 12/2026"):
+        _, scores = asyncio.run(client.assignment_source(("Vinh", "Phương", "Hằng")))
+    assert scores["Phương"] == 17
+    assert scores["Vinh"] == 816
+    assert scores["Hằng"] == 258
+    assert scores[member_score_key("Nhóm 1", "Tuấn")] == 12
+    assert scores[member_score_key("Nhóm 2", "Tuấn")] == 15
+    assert scores.ratios[member_score_key("Nhóm 1", "Vinh")] == Decimal("2.3268")
+    assert scores.ratios[member_score_key("Nhóm 1", "Phương")] == Decimal("0.0485")
+
+
+@pytest.mark.parametrize("name,score,ratio", [(None, 20, 1), ("Nhân sự", None, 1), ("Nhân sự", "#ERROR!", 1), ("Nhân sự", 20, None), ("Nhân sự", 20, "#DIV/0!"), ("Nhân sự", 20, -1)])
+def test_assignment_source_rejects_incomplete_sheet_scores(name, score, ratio):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Tháng 122026"
+    sheet.append(["Tiêu đề"])
+    sheet.append(["Nhân sự thực hiện", name])
+    sheet.append(["Tổng phiếu giao", 1])
+    sheet.append(["Điểm quy đổi", score])
+    sheet.append(["Tỉ lệ thực hiện trong nhóm", ratio])
+    payload = io.BytesIO()
+    workbook.save(payload)
+    response = SimpleNamespace(ok=True, body=AsyncMock(return_value=payload.getvalue()))
+    session = SimpleNamespace(
+        config=SimpleNamespace(sheet_name_template="Tháng {month}/{year}", timezone="Asia/Ho_Chi_Minh", sheet_url="https://docs.google.com/spreadsheets/d/id/edit"),
+        context=SimpleNamespace(request=SimpleNamespace(get=AsyncMock(return_value=response))),
+    )
+    client = GoogleSheetClient(session)
+    client.page = SimpleNamespace(locator=Mock(return_value=SimpleNamespace(all_inner_texts=AsyncMock(return_value=[]))))
+    client.export_rows = AsyncMock(return_value=[])
+    with patch("ats_onebss.browser._sheet_name_for_timestamp", return_value="Tháng 12/2026"):
+        with pytest.raises(RuntimeError):
+            asyncio.run(client.assignment_source(("Nhân sự",)))
 
 
 def test_google_sheet_append_skips_assignment_excluded_by_rule():

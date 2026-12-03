@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 import ats_onebss.cli as cli
-from ats_onebss.models import Member, ProjectRule, ServiceRule, Ticket
+from ats_onebss.models import Member, ProjectRule, ServiceRule, SheetBalance, SheetBalanceError, Ticket
+from ats_onebss.rules import member_score_key
 
 
 def test_parser_accepts_multiple_excluded_members():
@@ -464,6 +465,57 @@ def test_process_available_uses_twenty_ticket_read_windows_only_above_fifty(
     assert assign_sizes == expected_assign_sizes
 
 
+def test_process_available_refreshes_sheet_ratio_before_next_ticket(monkeypatch, tmp_path):
+    rule = ServiceRule(3, "Fiber", Decimal(17), "", (
+        Member("An", "Nhóm 1", "Chính"), Member("Bình", "Nhóm 1", "Chính")))
+    tickets = [Ticket("GD1", "TB1", "Fiber"), Ticket("GD2", "TB2", "Fiber")]
+    key_a = member_score_key("Nhóm 1", "An")
+    key_b = member_score_key("Nhóm 1", "Bình")
+    balance = SheetBalance({}, {key_a: Decimal("0.2"), key_b: Decimal("0.5")})
+    selected = []
+
+    class OneBSS:
+        def __init__(self):
+            self.tickets = list(tickets)
+        async def visible_tickets(self, *, refresh):
+            return list(self.tickets)
+        async def refresh_tickets(self):
+            pass
+        async def assign(self, assignments):
+            selected.extend(item.assignees[0] for item in assignments)
+            assigned_keys = {item.ticket.key for item in assignments}
+            self.tickets = [ticket for ticket in self.tickets if ticket.key not in assigned_keys]
+
+    class Ledger:
+        def stage(self, assignment):
+            return assignment
+        def mark(self, *_args):
+            pass
+        def manual_overrides(self):
+            return {}
+
+    async def fake_collect(_config, client, _ledger, *, balance_scores, completed_keys, **_kwargs):
+        visible = await client.visible_tickets(refresh=False)
+        pending = [ticket for ticket in visible if ticket.key not in completed_keys]
+        planned = cli.plan_assignments(pending, [rule], initial_scores=balance_scores)
+        return planned, [], cli._ticket_counts(visible)
+
+    monkeypatch.setattr(cli, "collect_plan", fake_collect)
+    monkeypatch.setattr(cli, "attendance_adjusted_config", lambda value: value)
+    monkeypatch.setattr(cli, "sync_pending", AsyncMock())
+    sheet = SimpleNamespace(read_month_balance=AsyncMock(side_effect=[
+        SheetBalance({}, {key_a: Decimal("0.7"), key_b: Decimal("0.5")}),
+        SheetBalance({}, {key_a: Decimal("0.7"), key_b: Decimal("0.8")}),
+    ]))
+    config = SimpleNamespace(excluded_members=(), attendance_calendar_file=None,
+        read_batch_size=None, batch_size=20, preview_csv=tmp_path / "preview.csv", error_retry_seconds=1)
+    completed, _ = asyncio.run(cli.process_available(
+        config, OneBSS(), sheet, Ledger(), SimpleNamespace(enabled=False), set(), {}, balance))
+    assert completed == 2
+    assert selected == ["An", "Bình"]
+    assert sheet.read_month_balance.await_count == 2
+
+
 def test_api_outbox_uses_mapped_service_instead_of_unstable_rule_row(monkeypatch):
     sent = []
     marked = []
@@ -632,6 +684,31 @@ def test_watch_retries_failed_cycle_without_normal_interval(tmp_path, monkeypatc
     assert attempts == 2
     assert delays == [3]
     assert onebss.refreshes == 1
+
+
+def test_watch_stops_without_reloading_when_sheet_ratio_is_invalid(tmp_path, monkeypatch):
+    config = SimpleNamespace(database=tmp_path / "ledger.db", poll_interval_minutes=15,
+        error_retry_seconds=3, timezone="Asia/Ho_Chi_Minh", attendance_calendar_file=None)
+    class Session:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_args):
+            pass
+    class OneBSS:
+        async def session_is_logged_in(self):
+            return True
+    async def open_clients(*_args):
+        return OneBSS(), object()
+    async def bad_sheet(*_args):
+        raise SheetBalanceError("Tỷ lệ dòng 5 không hợp lệ")
+    recover = AsyncMock()
+    monkeypatch.setattr(cli, "BrowserSession", lambda _config: Session())
+    monkeypatch.setattr(cli, "open_clients", open_clients)
+    monkeypatch.setattr(cli, "load_sheet_source", bad_sheet)
+    monkeypatch.setattr(cli, "recover_browser", recover)
+    with pytest.raises(SheetBalanceError, match="dòng 5"):
+        asyncio.run(cli.command_watch(config))
+    recover.assert_not_awaited()
 
 
 def test_watch_recovers_calendar_target_crash_and_continues_cycle(tmp_path, monkeypatch):

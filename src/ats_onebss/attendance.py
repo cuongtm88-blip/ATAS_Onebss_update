@@ -64,11 +64,19 @@ def validate_calendar(data: object) -> dict[str, Any]:
         }
         raw_percent = item.get("deduction_percent")
         if raw_percent not in (None, ""):
+            percent_text = str(raw_percent).strip()
+            # Google Sheets may return numeric cells using the spreadsheet's
+            # locale (for example "4,347826" in a comma-decimal locale).
+            # The calendar stores percentages as plain numeric values, so
+            # accept that representation when no decimal point is present.
+            if "," in percent_text and "." not in percent_text:
+                percent_text = percent_text.replace(",", ".")
             try:
-                deduction_percent = Decimal(str(raw_percent))
+                deduction_percent = Decimal(percent_text)
             except (InvalidOperation, TypeError, ValueError) as error:
                 raise ValueError(
-                    f"Mức trừ/ngày công của {member} không hợp lệ."
+                    f"Mức trừ/ngày công của {member} không hợp lệ "
+                    f"({raw_percent!r})."
                 ) from error
             if not deduction_percent.is_finite() or not (
                 Decimal(0) <= deduction_percent <= Decimal(100)

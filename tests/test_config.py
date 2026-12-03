@@ -22,6 +22,6 @@ def test_legacy_runtime_config_adds_reassignment_column_without_replacing_settin
     )
     assert config.sheet_name == "Tháng 8/2026"
     assert config.attendance_calendar_file == tmp_path / "attendance_calendar.json"
-    assert config.read_batch_size == 20
-    assert config.read_batch_threshold == 50
+    assert config.read_batch_size == 5
+    assert config.read_batch_threshold == 19
     assert config.allow_outside_working_hours is False

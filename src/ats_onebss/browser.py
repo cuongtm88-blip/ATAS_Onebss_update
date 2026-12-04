@@ -584,40 +584,67 @@ async def _click_dialog_action(dialog: Locator, label: str) -> None:
     )
 
 
-async def _set_hidden_checkbox(checkbox: Locator, checked: bool) -> None:
-    """Toggle Syncfusion's visible checkbox frame and await its input state."""
-    if await checkbox.is_checked() == checked:
-        return
-
-    # Syncfusion visually hides the native input and draws the actual control
-    # in its adjacent .e-frame span. Calling input.click() directly can bypass
-    # the control's pointer handling, and checking immediately races the grid
-    # update. Click the visible frame as a user would, then poll the live input.
-    frame = checkbox.locator(
-        "xpath=following-sibling::*[contains(concat(' ', normalize-space(@class), ' '), ' e-frame ')]"
+async def _set_grid_row_selection(grid: Locator, row_indexes: list[int]) -> None:
+    """Set EJ2 Grid selection through its API and verify model plus rendered UI."""
+    expected = sorted(set(row_indexes))
+    await grid.evaluate(
+        """(element, indexes) => {
+            const instance = (element.ej2_instances || []).find(item =>
+                typeof item.clearRowSelection === 'function' &&
+                typeof item.selectRows === 'function' &&
+                typeof item.getSelectedRowIndexes === 'function'
+            );
+            if (!instance) throw new Error('Syncfusion Grid selection API is unavailable');
+            instance.clearRowSelection();
+            if (indexes.length) instance.selectRows(indexes);
+        }""",
+        expected,
     )
-    if not await frame.count():
-        frame = checkbox.locator("xpath=..").locator(".e-frame")
-    if not await frame.count():
-        raise RuntimeError("Không tìm thấy ô checkbox hiển thị trong lưới OneBSS")
-    await frame.first.click(timeout=5_000)
 
     deadline = asyncio.get_running_loop().time() + 5
+    state = None
     while asyncio.get_running_loop().time() < deadline:
         try:
-            if await checkbox.is_checked() == checked:
+            state = await grid.evaluate(
+                """element => {
+                    const instance = (element.ej2_instances || []).find(item =>
+                        typeof item.getSelectedRowIndexes === 'function'
+                    );
+                    if (!instance) return null;
+                    const selected = instance.getSelectedRowIndexes().slice().sort((a, b) => a - b);
+                    const checked = Array.from(
+                        element.querySelectorAll('.e-gridcontent tr.e-row')
+                    ).flatMap((row, index) => {
+                        const input = row.querySelector('input.e-checkselect');
+                        return input && input.checked ? [index] : [];
+                    });
+                    return {selected, checked};
+                }"""
+            )
+            if state and state["selected"] == expected and state["checked"] == expected:
                 return
         except Exception:
-            # Syncfusion may replace the row while applying the selection;
-            # the locator is live and will resolve again on the next poll.
+            # Syncfusion can replace grid rows while applying a selection.
             pass
         await asyncio.sleep(0.1)
-    actual = await checkbox.is_checked()
+
     raise RuntimeError(
-        "OneBSS không cập nhật trạng thái checkbox "
-        f"(mong muốn: {'đã chọn' if checked else 'bỏ chọn'}, "
-        f"thực tế: {'đã chọn' if actual else 'chưa chọn'})"
+        "OneBSS không cập nhật lựa chọn dòng "
+        f"(mong muốn: {expected}, thực tế: {state or 'không đọc được trạng thái'})"
     )
+
+
+async def _visible_grid_row_index(row: Locator) -> int:
+    """Return a row's zero-based index in the current EJ2 Grid page."""
+    index = await row.evaluate(
+        """row => {
+            const content = row.closest('.e-gridcontent');
+            return content ? Array.from(content.querySelectorAll('tr.e-row')).indexOf(row) : -1;
+        }"""
+    )
+    if index < 0:
+        raise RuntimeError("Không xác định được vị trí dòng phiếu trên lưới OneBSS")
+    return index
 
 
 async def _row_with_normalized_text(rows: Locator, wanted: str, timeout_ms: int) -> Locator:
@@ -1883,15 +1910,11 @@ class OneBSSClient:
                 await self.clear_main_grid_filters()
                 await self.refresh_tickets()
                 grid = await self._main_grid()
-                checkboxes = grid.locator(".e-gridcontent input.e-checkselect")
-                for index in range(await checkboxes.count()):
-                    checkbox = checkboxes.nth(index)
-                    if await checkbox.is_checked():
-                        await _set_hidden_checkbox(checkbox, False)
+                await _set_grid_row_selection(grid, [])
                 row = await self._filter_main_grid_ticket(ticket)
-                checkbox = row.locator("input.e-checkselect")
-                if not await checkbox.is_checked():
-                    await _set_hidden_checkbox(checkbox, True)
+                await _set_grid_row_selection(
+                    grid, [await _visible_grid_row_index(row)]
+                )
                 await self.page.wait_for_timeout(750)
                 await self.page.wait_for_function(
                     "() => !document.querySelector('.overlay-common.show')"
@@ -2038,20 +2061,13 @@ class OneBSSClient:
 
         # Never inherit a selection from the previous batch.
         grid = await self._main_grid()
-        checkboxes = grid.locator(".e-gridcontent input.e-checkselect")
-        for index in range(await checkboxes.count()):
-            checkbox = checkboxes.nth(index)
-            if await checkbox.is_checked():
-                # Syncfusion visually replaces this input with a styled span,
-                # leaving the real checkbox hidden. A normal Playwright click
-                # therefore waits forever for the input to become visible.
-                await _set_hidden_checkbox(checkbox, False)
+        await _set_grid_row_selection(grid, [])
 
+        row_indexes = []
         for assignment in assignments:
             row = await self._ticket_row(assignment.ticket)
-            checkbox = row.locator("input.e-checkselect")
-            if not await checkbox.is_checked():
-                await _set_hidden_checkbox(checkbox, True)
+            row_indexes.append(await _visible_grid_row_index(row))
+        await _set_grid_row_selection(grid, row_indexes)
 
         # Refuse to click through an open filter/loading overlay. Clicking the
         # action with force here could assign a stale or unintended selection.

@@ -109,21 +109,20 @@ jobs:
               )
               browser = archive.extract("ats_onebss.browser")
               dialog_action = find_code(browser, "_click_dialog_action")
-              set_checkbox = find_code(browser, "_set_hidden_checkbox")
+              set_grid_selection = find_code(browser, "_set_grid_row_selection")
+              visible_row_index = find_code(browser, "_visible_grid_row_index")
               assign_once = find_code(browser, "_assign_once")
               save_and_send = find_code(browser, "_save_and_send_sms")
-              assert set_checkbox and any(
-                  isinstance(value, str) and "e-frame" in value
-                  for value in set_checkbox.co_consts
+              assert set_grid_selection and all(
+                  term in repr(set_grid_selection.co_consts + set_grid_selection.co_names)
+                  for term in ("clearRowSelection", "selectRows", "getSelectedRowIndexes")
               )
-              assert set_checkbox and (
-                  "Không tìm thấy ô checkbox hiển thị trong lưới OneBSS"
-                  in set_checkbox.co_consts
+              assert set_grid_selection and "selected" in set_grid_selection.co_consts
+              assert set_grid_selection and "checked" in set_grid_selection.co_consts
+              assert visible_row_index and all(
+                  term in repr(visible_row_index.co_consts)
+                  for term in ("e-gridcontent", "tr.e-row")
               )
-              assert set_checkbox and {
-                  "is_checked", "locator", "count", "click", "asyncio",
-              } <= set(set_checkbox.co_names)
-              assert set_checkbox and "mong muốn:" in repr(set_checkbox.co_consts)
               assert dialog_action and any(
                   isinstance(value, str) and "getClientRects" in value
                   and "element.click();" in value
@@ -230,7 +229,7 @@ jobs:
               print("Verified packaged North queue window threshold and size.")
               print("Verified packaged outside-hours toggle and worker option.")
               print("Verified packaged viewport-independent save and SMS actions.")
-              print("Verified packaged visible-frame checkbox interaction and state wait.")
+              print("Verified packaged Syncfusion Grid selection API and rendered checkbox state check.")
               print("Verified packaged calendar sync crash recovery before OneBSS startup and during cycles.")
           PY
       - uses: actions/upload-artifact@v4
@@ -262,5 +261,5 @@ jobs:
             - Quy tắc TRUYỀN HÌNH CÁP SAIGONTOURIST giao phiếu thuộc Fiber, Mega NT, Mega LT và Kênh Thuê Riêng cho Nguyễn Hoàng Dương, không ghi là dự án.
             - Mục tiêu tải theo lịch nghỉ chỉ giảm từ ngày nghỉ thực tế; ngày nghỉ tương lai chưa làm giảm mục tiêu.
             - Sửa xóa lịch nghỉ theo đúng bản ghi gốc khi danh sách đang lọc theo tháng.
-            - Sửa chọn checkbox lưới OneBSS: click khung hiển thị và đợi xác nhận trạng thái trước khi tiếp tục giao phiếu.
+            - Sửa chọn/bỏ chọn dòng phiếu qua API lựa chọn của Syncfusion Grid; xác nhận chỉ số chọn và checkbox hiển thị trước khi giao.
             - Sửa đồng bộ mức trừ ngày công khi Google Sheets trả số thập phân theo dấu phẩy.

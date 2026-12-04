@@ -9,7 +9,8 @@ from ats_onebss.browser import (
     OneBSSClient,
     _contract_type_from_api,
     _click_dialog_action,
-    _set_hidden_checkbox,
+    _set_grid_row_selection,
+    _visible_grid_row_index,
     _installation_type_from_api,
     _province_from_address,
     _project_details_from_api,
@@ -48,40 +49,35 @@ def test_dialog_action_click_does_not_depend_on_viewport_coordinates(monkeypatch
     assert "getClientRects()" in action.script
 
 
-def test_checkbox_uses_visible_frame_and_waits_for_grid_state():
-    class Frame:
-        first = None
-
+def test_grid_row_selection_uses_syncfusion_api_and_confirms_dom_state():
+    class Grid:
         def __init__(self):
-            self.clicked = False
-            self.first = self
+            self.commands = []
+            self.state = {"selected": [], "checked": []}
 
-        async def count(self):
-            return 1
+        async def evaluate(self, script, indexes=None):
+            if indexes is not None:
+                self.commands.append((script, indexes))
+                self.state = {"selected": indexes, "checked": indexes}
+                return None
+            return self.state
 
-        async def click(self, *, timeout):
-            assert timeout == 5_000
-            self.clicked = True
+    grid = Grid()
 
-    class Checkbox:
-        def __init__(self):
-            self.frame = Frame()
-            self.states = [False, False, True]
-            self.selector = None
+    asyncio.run(_set_grid_row_selection(grid, [1, 4]))
 
-        async def is_checked(self):
-            return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+    assert grid.commands[0][1] == [1, 4]
+    assert "clearRowSelection" in grid.commands[0][0]
+    assert "selectRows(indexes)" in grid.commands[0][0]
 
-        def locator(self, selector):
-            self.selector = selector
-            return self.frame
 
-    checkbox = Checkbox()
+def test_visible_grid_row_index_uses_current_page_row_order():
+    class Row:
+        async def evaluate(self, script):
+            assert "querySelectorAll('tr.e-row')" in script
+            return 2
 
-    asyncio.run(_set_hidden_checkbox(checkbox, True))
-
-    assert checkbox.selector.startswith("xpath=following-sibling::")
-    assert checkbox.frame.clicked
+    assert asyncio.run(_visible_grid_row_index(Row())) == 2
 
 
 def test_detail_row_identity_requires_exact_transaction_and_subscriber_ids():

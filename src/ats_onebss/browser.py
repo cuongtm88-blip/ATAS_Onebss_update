@@ -585,13 +585,39 @@ async def _click_dialog_action(dialog: Locator, label: str) -> None:
 
 
 async def _set_hidden_checkbox(checkbox: Locator, checked: bool) -> None:
-    """Toggle a Syncfusion checkbox whose native input is off-screen."""
-    await checkbox.evaluate(
-        "(element, wanted) => { if (element.checked !== wanted) element.click(); }",
-        checked,
+    """Toggle Syncfusion's visible checkbox frame and await its input state."""
+    if await checkbox.is_checked() == checked:
+        return
+
+    # Syncfusion visually hides the native input and draws the actual control
+    # in its adjacent .e-frame span. Calling input.click() directly can bypass
+    # the control's pointer handling, and checking immediately races the grid
+    # update. Click the visible frame as a user would, then poll the live input.
+    frame = checkbox.locator(
+        "xpath=following-sibling::*[contains(concat(' ', normalize-space(@class), ' '), ' e-frame ')]"
     )
-    if await checkbox.is_checked() != checked:
-        raise RuntimeError("OneBSS không cập nhật trạng thái checkbox")
+    if not await frame.count():
+        frame = checkbox.locator("xpath=..").locator(".e-frame")
+    if not await frame.count():
+        raise RuntimeError("Không tìm thấy ô checkbox hiển thị trong lưới OneBSS")
+    await frame.first.click(timeout=5_000)
+
+    deadline = asyncio.get_running_loop().time() + 5
+    while asyncio.get_running_loop().time() < deadline:
+        try:
+            if await checkbox.is_checked() == checked:
+                return
+        except Exception:
+            # Syncfusion may replace the row while applying the selection;
+            # the locator is live and will resolve again on the next poll.
+            pass
+        await asyncio.sleep(0.1)
+    actual = await checkbox.is_checked()
+    raise RuntimeError(
+        "OneBSS không cập nhật trạng thái checkbox "
+        f"(mong muốn: {'đã chọn' if checked else 'bỏ chọn'}, "
+        f"thực tế: {'đã chọn' if actual else 'chưa chọn'})"
+    )
 
 
 async def _row_with_normalized_text(rows: Locator, wanted: str, timeout_ms: int) -> Locator:

@@ -9,6 +9,7 @@ from ats_onebss.browser import (
     OneBSSClient,
     _contract_type_from_api,
     _click_dialog_action,
+    _set_hidden_checkbox,
     _installation_type_from_api,
     _province_from_address,
     _project_details_from_api,
@@ -45,6 +46,42 @@ def test_dialog_action_click_does_not_depend_on_viewport_coordinates(monkeypatch
     wait.assert_awaited_once()
     assert "element.click()" in action.script
     assert "getClientRects()" in action.script
+
+
+def test_checkbox_uses_visible_frame_and_waits_for_grid_state():
+    class Frame:
+        first = None
+
+        def __init__(self):
+            self.clicked = False
+            self.first = self
+
+        async def count(self):
+            return 1
+
+        async def click(self, *, timeout):
+            assert timeout == 5_000
+            self.clicked = True
+
+    class Checkbox:
+        def __init__(self):
+            self.frame = Frame()
+            self.states = [False, False, True]
+            self.selector = None
+
+        async def is_checked(self):
+            return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+        def locator(self, selector):
+            self.selector = selector
+            return self.frame
+
+    checkbox = Checkbox()
+
+    asyncio.run(_set_hidden_checkbox(checkbox, True))
+
+    assert checkbox.selector.startswith("xpath=following-sibling::")
+    assert checkbox.frame.clicked
 
 
 def test_detail_row_identity_requires_exact_transaction_and_subscriber_ids():

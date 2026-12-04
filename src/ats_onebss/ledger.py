@@ -65,6 +65,31 @@ class Ledger:
                     assignee TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS ticket_queue (
+                    ticket_key TEXT PRIMARY KEY,
+                    transaction_id TEXT NOT NULL,
+                    subscriber_id TEXT NOT NULL,
+                    service TEXT NOT NULL,
+                    subscriber_name TEXT NOT NULL DEFAULT '',
+                    customer_name TEXT NOT NULL DEFAULT '',
+                    labor_province TEXT NOT NULL DEFAULT '',
+                    snapshot_json TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    read_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS app_controls (
+                    control_key TEXT PRIMARY KEY,
+                    control_value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS local_reassignments (
+                    command_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ledger_key TEXT NOT NULL,
+                    previous_assignee TEXT NOT NULL,
+                    requested_assignee TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             columns = {row[1] for row in db.execute("PRAGMA table_info(assignments)")}
@@ -244,6 +269,158 @@ class Ledger:
                 "SELECT DISTINCT ticket_key FROM assignments WHERE onebss_saved = 1"
             ).fetchall()
         return {row[0] for row in rows}
+
+    def remember_unassigned(
+        self, tickets: list[Ticket], reasons: dict[str, str] | None = None
+    ) -> None:
+        """Persist the current OneBSS unassigned snapshot for the review tab."""
+        import json
+
+        reasons = reasons or {}
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            keys = [t.key for t in tickets]
+            if keys:
+                marks = ",".join("?" for _ in keys)
+                db.execute(
+                    f"DELETE FROM ticket_queue WHERE ticket_key NOT IN ({marks})",
+                    keys,
+                )
+            else:
+                db.execute("DELETE FROM ticket_queue")
+            db.executemany(
+                """INSERT INTO ticket_queue
+                   (ticket_key, transaction_id, subscriber_id, service, subscriber_name,
+                    customer_name, labor_province, snapshot_json, reason, read_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(ticket_key) DO UPDATE SET
+                    service=excluded.service, subscriber_name=excluded.subscriber_name,
+                    customer_name=excluded.customer_name, labor_province=excluded.labor_province,
+                    snapshot_json=excluded.snapshot_json, reason=excluded.reason,
+                    read_at=excluded.read_at""",
+                [
+                    (
+                        ticket.key, ticket.transaction_id, ticket.subscriber_id,
+                        ticket.service_type or ticket.service, ticket.subscriber_name,
+                        ticket.customer_name, ticket.labor_province,
+                        json.dumps(ticket.raw, ensure_ascii=False),
+                        reasons.get(ticket.key, ""), now,
+                    )
+                    for ticket in tickets
+                ],
+            )
+
+    def remove_unassigned(self, ticket_key: str) -> None:
+        with self.connect() as db:
+            db.execute("DELETE FROM ticket_queue WHERE ticket_key = ?", (ticket_key,))
+
+    def unassigned_rows(self) -> list[dict[str, str]]:
+        if not self.path.is_file():
+            return []
+        with self.connect() as db:
+            try:
+                rows = db.execute("SELECT transaction_id,subscriber_id,service,subscriber_name,customer_name,labor_province,reason,read_at FROM ticket_queue ORDER BY read_at DESC").fetchall()
+            except sqlite3.OperationalError:
+                return []
+        return [dict(zip(("transaction_id","subscriber_id","service","subscriber_name","customer_name","labor_province","reason","read_at"), row, strict=True)) for row in rows]
+
+    def assigned_rows(self, day: str) -> list[dict[str, str]]:
+        if not self.path.is_file():
+            return []
+        with self.connect() as db:
+            sheet_day = datetime.strptime(day, "%Y-%m-%d").strftime("%d/%m/%Y")
+            try:
+                rows = db.execute(
+                    """SELECT a.ticket_key, a.transaction_id, a.subscriber_id,
+                              a.service, a.assignee, a.created_at
+                       FROM assignments a
+                       WHERE a.onebss_saved = 1
+                         AND (a.sheet_timestamp LIKE ? OR
+                              (a.sheet_timestamp = '' AND substr(a.created_at,1,10) = ?))
+                         AND a.rowid = (
+                             SELECT MAX(b.rowid) FROM assignments b
+                             WHERE b.ticket_key = a.ticket_key AND b.onebss_saved = 1
+                         )
+                       ORDER BY a.created_at DESC""",
+                    (sheet_day + "%", day),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return []
+        keys = (
+            "ledger_key", "transaction_id", "subscriber_id", "service",
+            "assignee", "created_at",
+        )
+        return [dict(zip(keys, row, strict=True)) for row in rows]
+
+    def set_dispatch_paused(self, paused: bool) -> None:
+        with self.connect() as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS app_controls (
+                    control_key TEXT PRIMARY KEY, control_value TEXT NOT NULL
+                )"""
+            )
+            db.execute(
+                """INSERT INTO app_controls (control_key, control_value)
+                   VALUES ('dispatch_paused', ?)
+                   ON CONFLICT(control_key) DO UPDATE
+                   SET control_value = excluded.control_value""",
+                ("1" if paused else "0",),
+            )
+
+    def dispatch_paused(self) -> bool:
+        if not self.path.is_file():
+            return False
+        with self.connect() as db:
+            try:
+                row = db.execute("SELECT control_value FROM app_controls WHERE control_key='dispatch_paused'").fetchone()
+            except sqlite3.OperationalError:
+                return False
+        return bool(row and row[0] == "1")
+
+    def queue_reassignment(self, ledger_key: str, previous: str, requested: str) -> None:
+        with self.connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS local_reassignments (
+                command_id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_key TEXT NOT NULL,
+                previous_assignee TEXT NOT NULL, requested_assignee TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued', error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL)""")
+            db.execute(
+                """INSERT INTO local_reassignments
+                   (ledger_key, previous_assignee, requested_assignee, created_at)
+                   VALUES (?, ?, ?, ?)""",
+                (ledger_key, previous, requested, datetime.now(timezone.utc).isoformat()),
+            )
+
+    def next_reassignment(self) -> dict[str, str] | None:
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT command_id, ledger_key, previous_assignee, requested_assignee
+                   FROM local_reassignments WHERE status = 'queued'
+                   ORDER BY command_id LIMIT 1"""
+            ).fetchone()
+            if not row:
+                return None
+            db.execute(
+                "UPDATE local_reassignments SET status = 'processing' WHERE command_id = ?",
+                (row[0],),
+            )
+        keys = ("command_id", "ledger_key", "previous_assignee", "requested_assignee")
+        return dict(zip(keys, row, strict=True))
+
+    def recover_local_reassignments(self) -> None:
+        """Make interrupted commands retryable; browser and Sheet steps are idempotent."""
+        with self.connect() as db:
+            try:
+                db.execute("UPDATE local_reassignments SET status='queued' WHERE status='processing'")
+            except sqlite3.OperationalError:
+                pass
+
+    def finish_local_reassignment(self, command_id: int, error: str = "") -> None:
+        with self.connect() as db:
+            db.execute(
+                "UPDATE local_reassignments SET status = ?, error = ? WHERE command_id = ?",
+                ("failed" if error else "completed", error, command_id),
+            )
 
     def stage(self, assignment: Assignment) -> Assignment:
         share = assignment.points_per_person
@@ -563,6 +740,27 @@ class Ledger:
             "original_assignee", "current_assignee", "points", "project_name",
             "sheet_timestamp", "sheet_saved",
         ]
+        return dict(zip(keys, row, strict=True))
+
+    def current_assignment_record(
+        self, ledger_key: str, current_assignee: str
+    ) -> dict[str, str] | None:
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT ticket_key, transaction_id, subscriber_id, service,
+                          original_assignee, assignee, points, project_name,
+                          sheet_timestamp, sheet_saved
+                   FROM assignments
+                   WHERE ticket_key = ? AND assignee = ? AND onebss_saved = 1""",
+                (ledger_key, current_assignee),
+            ).fetchone()
+        if not row:
+            return None
+        keys = (
+            "ledger_key", "transaction_id", "subscriber_id", "service",
+            "original_assignee", "current_assignee", "points", "project_name",
+            "sheet_timestamp", "sheet_saved",
+        )
         return dict(zip(keys, row, strict=True))
 
     def reassign(self, ledger_key: str, original_assignee: str, new_assignee: str) -> None:

@@ -710,17 +710,19 @@ async def process_available(
             print(block_reason)
             return 0, 0
     completed = 0
-    snapshot = (
-        await onebss.visible_tickets(refresh=False)
-        if getattr(config, "read_batch_size", None) is not None
-        else None
-    )
+    snapshot = await onebss.visible_tickets(refresh=False)
+    remember_unassigned = getattr(ledger, "remember_unassigned", None)
+    if remember_unassigned:
+        remember_unassigned(snapshot)
     read_size = _queue_read_window_size(config, snapshot or [])
     window_keys: set[str] = set()
     already_read: set[str] = set()
     skipped_all: list[tuple[object, str]] = []
     window_number = 0
     while True:
+        if getattr(ledger, "dispatch_paused", lambda: False)():
+            print("Đang tạm dừng giao tự động theo yêu cầu trong tab Phiếu chưa giao.")
+            return completed, len(skipped_all)
         if config.attendance_calendar_file is not None:
             calendar = load_calendar(config.attendance_calendar_file)
             now = datetime.now(ZoneInfo(config.timezone))
@@ -771,6 +773,11 @@ async def process_available(
             ticket_snapshot=window_tickets,
             visible_snapshot=snapshot,
         )
+        if remember_unassigned:
+            remember_unassigned(
+                snapshot if snapshot is not None else await onebss.visible_tickets(refresh=False),
+                {ticket.key: reason for ticket, reason in [*skipped_all, *skipped]},
+            )
         # Permit a new occurrence only after the ticket disappeared from a
         # refreshed snapshot. A still-visible row is not assigned repeatedly.
         processed.intersection_update(visible_counts)
@@ -831,6 +838,9 @@ async def process_available(
             item for item in assignments if item.assignees == assignees
         ][:config.batch_size]
         current_overrides = ledger.manual_overrides()
+        if getattr(ledger, "dispatch_paused", lambda: False)():
+            print("Đang tạm dừng giao tự động; chưa thực hiện lô kế tiếp.")
+            return completed, len(skipped_all)
         if any(
             (item.manual_override and item.ticket.key not in current_overrides)
             or (
@@ -877,6 +887,8 @@ async def process_available(
         print("Cập nhật lại danh sách phiếu chưa giao...")
         await onebss.refresh_tickets()
         remaining = await onebss.visible_tickets(refresh=False)
+        if remember_unassigned:
+            remember_unassigned(remaining)
         if snapshot is not None:
             snapshot = remaining
         _release_completed_occurrences(
@@ -1182,8 +1194,46 @@ async def process_reassignment_command(
     return True
 
 
+async def process_local_reassignment(
+    onebss: OneBSSClient, sheet: GoogleSheetClient, ledger: Ledger,
+) -> bool:
+    command = ledger.next_reassignment()
+    if not command:
+        return False
+    try:
+        record = ledger.current_assignment_record(
+            command["ledger_key"], command["previous_assignee"]
+        )
+        if record is None:
+            raise RuntimeError("Phiếu không còn ở người nhận đã chọn; làm mới danh sách rồi thử lại.")
+        requested = command["requested_assignee"]
+        if record["current_assignee"] == requested:
+            ledger.finish_local_reassignment(int(command["command_id"]))
+            return True
+        ticket = Ticket(
+            transaction_id=record["transaction_id"],
+            subscriber_id=record["subscriber_id"],
+            service=record["service"],
+        )
+        print(f"Giao lại {ticket.transaction_id} từ {record['current_assignee']} cho {requested}...")
+        await onebss.reassign(ticket, record["current_assignee"], requested)
+        await sheet.replace_assignee(record, requested)
+        ledger.reassign(
+            record["ledger_key"], record["original_assignee"], requested
+        )
+        ledger.finish_local_reassignment(int(command["command_id"]))
+        await onebss.ensure_unassigned_filters()
+        await onebss.refresh_tickets()
+        print("Đã giao lại phiếu và cập nhật dòng Google Sheet hiện có.")
+    except Exception as error:
+        ledger.finish_local_reassignment(int(command["command_id"]), str(error))
+        print(f"Giao lại phiếu thất bại: {error}")
+    return True
+
+
 async def command_watch(config: Config) -> None:
     ledger = Ledger(config.database)
+    ledger.recover_local_reassignments()
     dashboard = DashboardClient(config)
     telegram = TelegramNotifier.from_environment()
     interval_seconds = config.poll_interval_minutes * 60
@@ -1244,6 +1294,8 @@ async def command_watch(config: Config) -> None:
                     await onebss.ensure_unassigned_filters()
                     await onebss.refresh_tickets()
                     processed.clear()
+            if await process_local_reassignment(onebss, sheet, ledger):
+                continue
             now = asyncio.get_running_loop().time()
             if now >= next_automatic_cycle:
               try:

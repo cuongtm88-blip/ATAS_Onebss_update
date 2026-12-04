@@ -138,6 +138,7 @@ jobs:
               region_module = archive.extract("ats_onebss.ticket_region")
               rules_module = archive.extract("ats_onebss.rules")
               ledger_module = archive.extract("ats_onebss.ledger")
+              gui = archive.extract("ats_onebss.gui")
               collect_names = (
                   set(collect_plan.co_varnames)
                   | set(collect_plan.co_cellvars)
@@ -174,9 +175,15 @@ jobs:
               assert "export_rows" in calendar_writer.co_names
               assert find_code(cli, "sync_attendance_calendar")
               process_available = find_code(cli, "process_available")
+              local_reassign = find_code(cli, "process_local_reassignment")
+              remember_unassigned = find_code(ledger_module, "remember_unassigned")
+              dispatch_paused = find_code(ledger_module, "dispatch_paused")
+              recover_reassignments = find_code(ledger_module, "recover_local_reassignments")
+              assigned_rows = find_code(ledger_module, "assigned_rows")
+              pause_control = find_code(gui, "_toggle_dispatch_pause")
+              queue_reassign_ui = find_code(gui, "_queue_reassignment")
               queue_window = find_code(cli, "_queue_read_window_size")
               working_time_block = find_code(cli, "_working_time_block_reason")
-              gui = archive.extract("ats_onebss.gui")
               main = find_code(cli, "main")
               worker_command = find_code(gui, "worker_command")
               gui_load_region = find_code(gui, "_load_region")
@@ -194,6 +201,13 @@ jobs:
                   isinstance(value, str) and value.startswith("Bắt đầu đọc lô ")
                   for value in process_available.co_consts
               )
+              assert remember_unassigned and "ticket_queue" in remember_unassigned.co_consts
+              assert dispatch_paused and "app_controls" in dispatch_paused.co_consts
+              assert recover_reassignments and "processing" in recover_reassignments.co_consts
+              assert assigned_rows and "assignments" in assigned_rows.co_consts
+              assert local_reassign and {"reassign", "replace_assignee"} <= set(local_reassign.co_names)
+              assert pause_control and "set_dispatch_paused" in pause_control.co_names
+              assert queue_reassign_ui and "queue_reassignment" in queue_reassign_ui.co_names
               assert queue_window and "read_batch_size" in queue_window.co_consts
               assert load_config and {
                   "1giulYOsX2gjqmgrLqk9fyiOePNhMe-lJ6IIm8cBDBZI",
@@ -228,6 +242,7 @@ jobs:
               print("Verified packaged count-status sheet field and bulk skipped-ticket assignment.")
               print("Verified packaged North queue window threshold and size.")
               print("Verified packaged outside-hours toggle and worker option.")
+              print("Verified packaged unassigned snapshot, dispatch pause and dated assigned-ticket reassignment.")
               print("Verified packaged viewport-independent save and SMS actions.")
               print("Verified packaged Syncfusion Grid selection API and rendered checkbox state check.")
               print("Verified packaged calendar sync crash recovery before OneBSS startup and during cycles.")
@@ -263,3 +278,5 @@ jobs:
             - Sửa xóa lịch nghỉ theo đúng bản ghi gốc khi danh sách đang lọc theo tháng.
             - Sửa chọn/bỏ chọn dòng phiếu qua API lựa chọn của Syncfusion Grid; xác nhận chỉ số chọn và checkbox hiển thị trước khi giao.
             - Sửa đồng bộ mức trừ ngày công khi Google Sheets trả số thập phân theo dấu phẩy.
+            - Tab Phiếu chưa giao hiển thị snapshot phiếu OneBSS, hỗ trợ tạm dừng trước lô tiếp theo và chỉ định thủ công.
+            - Thêm tab Phiếu đã giao theo ngày; hỗ trợ giao lại tuần tự trên OneBSS và cập nhật dòng Google Sheet hiện có.

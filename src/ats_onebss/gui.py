@@ -19,6 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QObject,
+    QDate,
     QProcess,
     QProcessEnvironment,
     Qt,
@@ -40,6 +41,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QDialog,
     QFileDialog,
     QFormLayout,
@@ -559,6 +561,10 @@ class ATSOneBSSWindow(QMainWindow):
         self.skipped_timer.setInterval(2000)
         self.skipped_timer.timeout.connect(self._refresh_skipped_csv)
         self.skipped_timer.start()
+        self.assigned_timer = QTimer(self)
+        self.assigned_timer.setInterval(5000)
+        self.assigned_timer.timeout.connect(self._refresh_assigned)
+        self.assigned_timer.start()
         self.session_timer = QTimer(self)
         self.session_timer.setInterval(1000)
         self.session_timer.timeout.connect(self._update_session_countdown)
@@ -776,7 +782,13 @@ class ATSOneBSSWindow(QMainWindow):
         skipped_tools.addWidget(self.skipped_status)
         skipped_tools.addStretch(1)
         self.refresh_skipped_button = QPushButton("Làm mới")
+        self.pause_dispatch_button = QPushButton("Tạm dừng giao")
+        self.pause_dispatch_button.setCheckable(True)
+        self.pause_dispatch_button.setToolTip(
+            "Tạm dừng trước lô phiếu tiếp theo để rà soát và chỉ định người nhận."
+        )
         self.open_skipped_button = QPushButton("Mở file CSV")
+        skipped_tools.addWidget(self.pause_dispatch_button)
         skipped_tools.addWidget(self.refresh_skipped_button)
         skipped_tools.addWidget(self.open_skipped_button)
         skipped_layout.addLayout(skipped_tools)
@@ -814,6 +826,39 @@ class ATSOneBSSWindow(QMainWindow):
         skipped_splitter.setStretchFactor(1, 2)
         skipped_layout.addWidget(skipped_splitter, 1)
         self.detail_tabs.addTab(skipped_page, "Phiếu chưa giao")
+
+        assigned_page = QWidget()
+        assigned_layout = QVBoxLayout(assigned_page)
+        assigned_tools = QHBoxLayout()
+        assigned_tools.addWidget(QLabel("Ngày giao:"))
+        self.assigned_date = QDateEdit()
+        self.assigned_date.setCalendarPopup(True)
+        self.assigned_date.setDate(QDate.currentDate())
+        self.assigned_date.dateChanged.connect(lambda _date: self._refresh_assigned())
+        assigned_tools.addWidget(self.assigned_date)
+        self.refresh_assigned_button = QPushButton("Làm mới")
+        assigned_tools.addWidget(self.refresh_assigned_button)
+        assigned_tools.addStretch(1)
+        assigned_layout.addLayout(assigned_tools)
+        self.assigned_table = QTableWidget()
+        self.assigned_table.setColumnCount(5)
+        self.assigned_table.setHorizontalHeaderLabels(
+            ["Mã giao dịch", "Mã thuê bao", "Dịch vụ", "Người nhận", "Thời điểm giao"]
+        )
+        self.assigned_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.assigned_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.assigned_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.assigned_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        assigned_layout.addWidget(self.assigned_table, 1)
+        reassign_tools = QHBoxLayout()
+        reassign_tools.addWidget(QLabel("Giao lại cho:"))
+        self.reassign_assignee_combo = QComboBox()
+        reassign_tools.addWidget(self.reassign_assignee_combo)
+        self.reassign_ticket_button = QPushButton("Giao lại phiếu")
+        reassign_tools.addWidget(self.reassign_ticket_button)
+        reassign_tools.addStretch(1)
+        assigned_layout.addLayout(reassign_tools)
+        self.detail_tabs.addTab(assigned_page, "Phiếu đã giao")
 
         telegram_page = QWidget()
         telegram_layout = QVBoxLayout(telegram_page)
@@ -934,6 +979,9 @@ class ATSOneBSSWindow(QMainWindow):
         self.refresh_skipped_button.clicked.connect(
             lambda: self._refresh_skipped_csv(force=True)
         )
+        self.pause_dispatch_button.toggled.connect(self._toggle_dispatch_pause)
+        self.refresh_assigned_button.clicked.connect(self._refresh_assigned)
+        self.reassign_ticket_button.clicked.connect(self._queue_reassignment)
         self.open_skipped_button.clicked.connect(self._open_skipped_csv)
         self.skipped_table.itemSelectionChanged.connect(self._show_skipped_detail)
         self.assign_skipped_button.clicked.connect(self._assign_selected_skipped)
@@ -1109,6 +1157,17 @@ class ATSOneBSSWindow(QMainWindow):
         self._refresh_skipped_csv(force=True)
         self.skipped_assignee_combo.clear()
         self.skipped_assignee_combo.addItems(self.member_names)
+        self.reassign_assignee_combo.clear()
+        self.reassign_assignee_combo.addItems(self.member_names)
+        paused = (
+            Ledger(self.database_path, initialize=False).dispatch_paused()
+            if self.database_path and self.database_path.is_file() else False
+        )
+        self.pause_dispatch_button.blockSignals(True)
+        self.pause_dispatch_button.setChecked(paused)
+        self.pause_dispatch_button.setText("Tiếp tục giao" if paused else "Tạm dừng giao")
+        self.pause_dispatch_button.blockSignals(False)
+        self._refresh_assigned()
         self.settings["last_region"] = region.key
         self._set_process_controls(False)
 
@@ -1564,6 +1623,31 @@ class ATSOneBSSWindow(QMainWindow):
             QMessageBox.warning(self, "Không mở được nhật ký", str(error))
 
     def _refresh_skipped_csv(self, force: bool = False) -> None:
+        if self.database_path and self.database_path.is_file():
+            try:
+                ledger = Ledger(self.database_path, initialize=False)
+                records = ledger.unassigned_rows()
+                overrides = ledger.manual_overrides()
+                headers = ["Mã giao dịch", "Mã thuê bao", "Dịch vụ", "Tên thuê bao", "Tên KH", "Tỉnh LĐ", "Lý do", "Đọc lúc", "Chỉ định riêng"]
+                rows = [[r["transaction_id"], r["subscriber_id"], r["service"], r["subscriber_name"], r["customer_name"], r["labor_province"], r["reason"], r["read_at"], overrides.get(f'{r["transaction_id"]}|{r["subscriber_id"]}', "")] for r in records]
+                self.skipped_table.setSortingEnabled(False)
+                self.skipped_table.clear()
+                self.skipped_table.setColumnCount(len(headers))
+                self.skipped_table.setRowCount(len(rows))
+                self.skipped_table.setHorizontalHeaderLabels(headers)
+                for ri, row in enumerate(rows):
+                    for ci, value in enumerate(row):
+                        self.skipped_table.setItem(ri, ci, QTableWidgetItem(str(value)))
+                self.skipped_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+                for ci in range(8): self.skipped_table.setColumnWidth(ci, 145)
+                self.skipped_table.horizontalHeader().setSectionResizeMode(8, QHeaderView.Stretch)
+                self.skipped_status.setText(f"{len(rows)} phiếu chưa giao — danh sách OneBSS hiện tại")
+                self.open_skipped_button.setEnabled(False)
+                self.skipped_csv_stamp = None
+                return
+            except Exception as error:
+                self.skipped_status.setText(f"Không đọc được danh sách phiếu: {error}")
+                return
         path = self.skipped_csv_path
         if path is None or not path.is_file():
             if force or self.skipped_table.rowCount():
@@ -1732,6 +1816,51 @@ class ATSOneBSSWindow(QMainWindow):
             QDesktopServices.openUrl(
                 QUrl.fromLocalFile(str(self.skipped_csv_path))
             )
+
+    def _toggle_dispatch_pause(self, paused: bool) -> None:
+        if not self.database_path:
+            return
+        try:
+            Ledger(self.database_path, initialize=False).set_dispatch_paused(paused)
+            self.pause_dispatch_button.setText("Tiếp tục giao" if paused else "Tạm dừng giao")
+            self._append_log("Đã tạm dừng giao tự động." if paused else "Đã tiếp tục giao tự động.")
+        except Exception as error:
+            QMessageBox.warning(self, "Không đổi được trạng thái giao", str(error))
+
+    def _refresh_assigned(self) -> None:
+        if not self.database_path or not self.database_path.is_file():
+            self.assigned_table.setRowCount(0)
+            return
+        day = self.assigned_date.date().toString("yyyy-MM-dd")
+        rows = Ledger(self.database_path, initialize=False).assigned_rows(day)
+        self.assigned_table.setRowCount(len(rows))
+        for ri, record in enumerate(rows):
+            values = [record["transaction_id"], record["subscriber_id"], record["service"], record["assignee"], record["created_at"]]
+            for ci, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if ci == 0:
+                    item.setData(Qt.UserRole, (record["ledger_key"], record["assignee"]))
+                self.assigned_table.setItem(ri, ci, item)
+
+    def _queue_reassignment(self) -> None:
+        row = self.assigned_table.currentRow()
+        item = self.assigned_table.item(row, 0) if row >= 0 else None
+        data = item.data(Qt.UserRole) if item else None
+        requested = self.reassign_assignee_combo.currentText().strip()
+        if not data or not requested:
+            QMessageBox.information(self, "Chọn phiếu", "Hãy chọn phiếu và nhân sự nhận mới.")
+            return
+        ledger_key, previous = data
+        if previous == requested:
+            QMessageBox.information(self, "Không cần giao lại", "Phiếu đã được giao cho nhân sự này.")
+            return
+        if QMessageBox.question(self, "Xác nhận giao lại", f"Giao lại {item.text()} từ {previous} cho {requested}?\nApp sẽ cập nhật OneBSS, gửi SMS theo thao tác giao của OneBSS và sửa đúng dòng Google Sheet.", QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+        try:
+            Ledger(self.database_path, initialize=False).queue_reassignment(ledger_key, previous, requested)
+            self._append_log(f"Đã đưa yêu cầu giao lại {item.text()} cho {requested} vào hàng đợi nền.")
+        except Exception as error:
+            QMessageBox.warning(self, "Không tạo được yêu cầu", str(error))
 
     def _load_telegram_settings(self, region: Region) -> None:
         values = (

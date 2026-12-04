@@ -226,3 +226,42 @@ def test_manual_override_and_project_route_survive_restart_until_assigned(tmp_pa
     restarted.mark(assignment, "onebss_saved")
     assert restarted.manual_overrides() == {}
     assert restarted.pending_project_routes() == {}
+
+
+def test_dispatch_pause_and_ticket_snapshot_survive_restart(tmp_path):
+    path = tmp_path / "ledger.db"
+    ledger = Ledger(path)
+    ticket = Ticket("GD1", "TB1", "Fiber", subscriber_name="Thuê bao A")
+    ledger.remember_unassigned([ticket], {ticket.key: "Thiếu quy tắc"})
+    ledger.set_manual_override("GD1", "TB1", "Người B")
+    ledger.set_dispatch_paused(True)
+
+    restarted = Ledger(path)
+    assert restarted.dispatch_paused() is True
+    assert restarted.unassigned_rows()[0]["reason"] == "Thiếu quy tắc"
+    assert restarted.manual_overrides()[ticket.key] == "Người B"
+
+    restarted.set_dispatch_paused(False)
+    assert restarted.dispatch_paused() is False
+
+
+def test_local_reassignment_queue_has_single_ordered_consumer(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db")
+    ledger.queue_reassignment("GD1|TB1", "Người A", "Người B")
+
+    command = ledger.next_reassignment()
+    assert command is not None
+    assert command["previous_assignee"] == "Người A"
+    assert ledger.next_reassignment() is None
+
+    with ledger.connect() as db:
+        db.execute(
+            "UPDATE local_reassignments SET status='processing' WHERE command_id=?",
+            (command["command_id"],),
+        )
+    ledger.recover_local_reassignments()
+    retried = ledger.next_reassignment()
+    assert retried == command
+
+    ledger.finish_local_reassignment(int(retried["command_id"]))
+    assert ledger.next_reassignment() is None

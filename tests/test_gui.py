@@ -56,6 +56,61 @@ def test_worker_command_passes_outside_working_hours_option(monkeypatch):
     ]
 
 
+def test_queue_reassignment_does_not_read_table_item_after_modal_refresh(monkeypatch):
+    class Item:
+        deleted = False
+
+        def data(self, _role):
+            return ("ledger-key", "Người cũ")
+
+        def text(self):
+            if self.deleted:
+                raise RuntimeError("QTableWidgetItem already deleted")
+            return "GD-123"
+
+    item = Item()
+    calls = {}
+
+    class Table:
+        def currentRow(self):
+            return 0
+
+        def item(self, _row, _column):
+            return item
+
+    class Assignee:
+        def currentText(self):
+            return "Người mới"
+
+    class FakeLedger:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def queue_reassignment(self, *args):
+            calls["queue"] = args
+
+    def confirm(*_args):
+        # A table refresh during the modal invalidates the original C++ item.
+        item.deleted = True
+        return gui.QMessageBox.Yes
+
+    class Window:
+        assigned_table = Table()
+        reassign_assignee_combo = Assignee()
+        database_path = Path("/tmp/ledger.sqlite")
+
+        def _append_log(self, message):
+            calls["log"] = message
+
+    monkeypatch.setattr(gui, "Ledger", FakeLedger)
+    monkeypatch.setattr(gui.QMessageBox, "question", confirm)
+
+    gui.ATSOneBSSWindow._queue_reassignment(Window())
+
+    assert calls["queue"] == ("ledger-key", "Người cũ", "Người mới")
+    assert "GD-123" in calls["log"]
+
+
 def test_login_does_not_receive_exclusions(monkeypatch):
     monkeypatch.setattr(gui.sys, "frozen", False, raising=False)
 

@@ -218,6 +218,7 @@ jobs:
               assert local_reassign and {"reassign", "replace_assignee"} <= set(local_reassign.co_names)
               assert pause_control and "set_dispatch_paused" in pause_control.co_names
               assert queue_reassign_ui and "queue_reassignment" in queue_reassign_ui.co_names
+              assert queue_reassign_ui and "transaction_id" in queue_reassign_ui.co_varnames
               assert queue_window and "read_batch_size" in queue_window.co_consts
               assert load_config and {
                   "1giulYOsX2gjqmgrLqk9fyiOePNhMe-lJ6IIm8cBDBZI",
@@ -254,6 +255,7 @@ jobs:
               print("Verified packaged outside-hours toggle and worker option.")
               print("Verified packaged unassigned snapshot, dispatch pause and dated assigned-ticket reassignment.")
               print("Verified reassignment switches the OneBSS status filter before searching.")
+              print("Verified reassignment confirmation snapshots ticket identity before the modal.")
               print("Verified packaged viewport-independent save and SMS actions.")
               print("Verified packaged Syncfusion Grid selection API and rendered checkbox state check.")
               print("Verified packaged calendar sync crash recovery before OneBSS startup and during cycles.")

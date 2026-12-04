@@ -1850,15 +1850,19 @@ class ATSOneBSSWindow(QMainWindow):
         if not data or not requested:
             QMessageBox.information(self, "Chọn phiếu", "Hãy chọn phiếu và nhân sự nhận mới.")
             return
+        # QMessageBox.question runs a nested Qt event loop. The assigned
+        # table refresh timer can replace its items while the dialog is open,
+        # invalidating the Python wrapper before this handler resumes.
+        transaction_id = item.text()
         ledger_key, previous = data
         if previous == requested:
             QMessageBox.information(self, "Không cần giao lại", "Phiếu đã được giao cho nhân sự này.")
             return
-        if QMessageBox.question(self, "Xác nhận giao lại", f"Giao lại {item.text()} từ {previous} cho {requested}?\nApp sẽ cập nhật OneBSS, gửi SMS theo thao tác giao của OneBSS và sửa đúng dòng Google Sheet.", QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+        if QMessageBox.question(self, "Xác nhận giao lại", f"Giao lại {transaction_id} từ {previous} cho {requested}?\nApp sẽ cập nhật OneBSS, gửi SMS theo thao tác giao của OneBSS và sửa đúng dòng Google Sheet.", QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
             return
         try:
             Ledger(self.database_path, initialize=False).queue_reassignment(ledger_key, previous, requested)
-            self._append_log(f"Đã đưa yêu cầu giao lại {item.text()} cho {requested} vào hàng đợi nền.")
+            self._append_log(f"Đã đưa yêu cầu giao lại {transaction_id} cho {requested} vào hàng đợi nền.")
         except Exception as error:
             QMessageBox.warning(self, "Không tạo được yêu cầu", str(error))
 

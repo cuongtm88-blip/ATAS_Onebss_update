@@ -1651,6 +1651,23 @@ class ATSOneBSSWindow(QMainWindow):
                 overrides = ledger.manual_overrides()
                 headers = ["Mã giao dịch", "Mã thuê bao", "Dịch vụ", "Tên thuê bao", "Tên KH", "Tỉnh LĐ", "Lý do", "Đọc lúc", "Chỉ định riêng"]
                 rows = [[r["transaction_id"], r["subscriber_id"], r["service"], r["subscriber_name"], r["customer_name"], r["labor_province"], r["reason"], r["read_at"], overrides.get(f'{r["transaction_id"]}|{r["subscriber_id"]}', "")] for r in records]
+                snapshot = tuple(
+                    (str(record.get("ticket_key", "")), *map(str, row))
+                    for record, row in zip(records, rows, strict=True)
+                )
+                if snapshot == getattr(self, "_skipped_snapshot", None):
+                    return
+                selected_keys = {
+                    item.data(Qt.UserRole)
+                    for index in self.skipped_table.selectionModel().selectedRows()
+                    if (item := self.skipped_table.item(index.row(), 0)) is not None
+                    and item.data(Qt.UserRole)
+                }
+                current_key = None
+                current_item = self.skipped_table.item(self.skipped_table.currentRow(), 0)
+                if current_item is not None:
+                    current_key = current_item.data(Qt.UserRole)
+                self._skipped_snapshot = snapshot
                 self.skipped_table.setSortingEnabled(False)
                 self.skipped_table.clear()
                 self.skipped_table.setColumnCount(len(headers))
@@ -1658,10 +1675,25 @@ class ATSOneBSSWindow(QMainWindow):
                 self.skipped_table.setHorizontalHeaderLabels(headers)
                 for ri, row in enumerate(rows):
                     for ci, value in enumerate(row):
-                        self.skipped_table.setItem(ri, ci, QTableWidgetItem(str(value)))
+                        item = QTableWidgetItem(str(value))
+                        if ci == 0:
+                            item.setData(
+                                Qt.UserRole,
+                                (records[ri]["transaction_id"], records[ri]["subscriber_id"]),
+                            )
+                        self.skipped_table.setItem(ri, ci, item)
                 self.skipped_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
                 for ci in range(8): self.skipped_table.setColumnWidth(ci, 145)
                 self.skipped_table.horizontalHeader().setSectionResizeMode(8, QHeaderView.Stretch)
+                row_by_key = {
+                    (str(record["transaction_id"]), str(record["subscriber_id"])): row_index
+                    for row_index, record in enumerate(records)
+                }
+                for key in selected_keys:
+                    if key in row_by_key:
+                        self.skipped_table.selectRow(row_by_key[key])
+                if current_key in row_by_key:
+                    self.skipped_table.setCurrentCell(row_by_key[current_key], 0)
                 self.skipped_status.setText(f"{len(rows)} phiếu chưa giao — danh sách OneBSS hiện tại")
                 self.open_skipped_button.setEnabled(False)
                 self.skipped_csv_stamp = None
@@ -1703,6 +1735,11 @@ class ATSOneBSSWindow(QMainWindow):
             for column_index, value in enumerate(row[: len(headers)]):
                 item = QTableWidgetItem(value)
                 item.setToolTip(value)
+                if column_index == 0:
+                    item.setData(
+                        Qt.UserRole,
+                        (row[0] if row else "", row[1] if len(row) > 1 else ""),
+                    )
                 self.skipped_table.setItem(row_index, column_index, item)
             transaction_id = row[0] if row else ""
             subscriber_id = row[1] if len(row) > 1 else ""
@@ -1744,6 +1781,18 @@ class ATSOneBSSWindow(QMainWindow):
         }
         tickets: list[tuple[str, str]] = []
         for row in rows:
+            identity_item = self.skipped_table.item(row, 0)
+            identity = identity_item.data(Qt.UserRole) if identity_item else None
+            if identity and len(identity) == 2:
+                transaction_id, subscriber_id = map(str, identity)
+                if not transaction_id.strip():
+                    QMessageBox.warning(
+                        self, "Thiếu thông tin phiếu",
+                        f"Dòng {row + 1} không có Mã giao dịch nên không thể chỉ định an toàn.",
+                    )
+                    return []
+                tickets.append((transaction_id.strip(), subscriber_id.strip()))
+                continue
             transaction_column = headers.get("Mã giao dịch")
             subscriber_column = headers.get("Mã thuê bao")
             transaction_item = (

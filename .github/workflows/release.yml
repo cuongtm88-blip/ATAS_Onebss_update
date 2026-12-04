@@ -204,6 +204,7 @@ jobs:
               bulk_override = find_code(ledger_module, "set_manual_overrides")
               selected_skipped = find_code(gui, "_selected_skipped_tickets")
               assign_skipped = find_code(gui, "_assign_selected_skipped")
+              refresh_skipped = find_code(gui, "_refresh_skipped_csv")
               calendar_crash_check = find_code(cli, "_is_browser_target_crash")
               open_clients = find_code(cli, "open_clients")
               watch = find_code(cli, "command_watch")
@@ -250,7 +251,10 @@ jobs:
               assert load_config and "count_status" in load_config.co_consts
               assert bulk_override and "executemany" in bulk_override.co_names
               assert selected_skipped and "Mã giao dịch" in selected_skipped.co_consts
+              assert selected_skipped and "UserRole" in selected_skipped.co_names
               assert assign_skipped and "set_manual_overrides" in assign_skipped.co_names
+              assert refresh_skipped and "_skipped_snapshot" in refresh_skipped.co_names
+              assert refresh_skipped and "selectedRows" in refresh_skipped.co_names
               assert calendar_crash_check and "target crashed" in calendar_crash_check.co_consts
               assert open_clients and {
                   "_is_browser_target_crash", "restart_context",

@@ -476,3 +476,56 @@ def test_read_skipped_csv_preserves_text_ids_and_utf8(tmp_path):
 
 def test_read_skipped_csv_returns_empty_when_file_missing(tmp_path):
     assert gui.read_skipped_csv(tmp_path / "missing.csv") == ([], [])
+
+
+def test_unassigned_snapshot_does_not_rebuild_table_when_unchanged(tmp_path, monkeypatch):
+    record = {
+        "ticket_key": "GD-1|TB-1",
+        "transaction_id": "GD-1",
+        "subscriber_id": "TB-1",
+        "service": "Fiber",
+        "subscriber_name": "Thuê bao",
+        "customer_name": "Khách hàng",
+        "labor_province": "Hà Nội",
+        "reason": "",
+        "read_at": "2026-12-04T08:00:00+00:00",
+    }
+    row = (
+        "GD-1", "TB-1", "Fiber", "Thuê bao", "Khách hàng", "Hà Nội", "",
+        record["read_at"], "",
+    )
+    snapshot = ((record["ticket_key"], *row),)
+    calls = {"clear": 0}
+    database_path = tmp_path / "ledger.sqlite"
+    database_path.touch()
+
+    class FakeTable:
+        def rowCount(self):
+            return 1
+
+        def clear(self):
+            calls["clear"] += 1
+
+    class FakeLedger:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def unassigned_rows(self):
+            return [record]
+
+        def manual_overrides(self):
+            return {}
+
+    class Window:
+        pass
+
+    window = Window()
+    window.database_path = database_path
+    window._skipped_snapshot = snapshot
+    window.skipped_table = FakeTable()
+
+    monkeypatch.setattr(gui, "Ledger", FakeLedger)
+
+    gui.ATSOneBSSWindow._refresh_skipped_csv(window)
+
+    assert calls["clear"] == 0

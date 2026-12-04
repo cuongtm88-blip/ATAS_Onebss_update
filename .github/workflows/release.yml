@@ -215,10 +215,24 @@ jobs:
               assert dispatch_paused and "app_controls" in dispatch_paused.co_consts
               assert recover_reassignments and "processing" in recover_reassignments.co_consts
               assert assigned_rows and "assignments" in assigned_rows.co_consts
+              assert assigned_rows and any(
+                  isinstance(value, str)
+                  and "a.customer_name" in value
+                  and "a.subscriber_name" in value
+                  for value in assigned_rows.co_consts
+              )
+              queue_reassignments = find_code(ledger_module, "queue_reassignments")
+              assert queue_reassignments and "local_reassignments" in queue_reassignments.co_consts
               assert local_reassign and {"reassign", "replace_assignee"} <= set(local_reassign.co_names)
               assert pause_control and "set_dispatch_paused" in pause_control.co_names
-              assert queue_reassign_ui and "queue_reassignment" in queue_reassign_ui.co_names
-              assert queue_reassign_ui and "transaction_id" in queue_reassign_ui.co_varnames
+              assert queue_reassign_ui and "queue_reassignments" in queue_reassign_ui.co_names
+              assert queue_reassign_ui and "selectedRows" in queue_reassign_ui.co_names
+              assert queue_reassign_ui and "text" in queue_reassign_ui.co_names
+              refresh_assigned = find_code(gui, "_refresh_assigned")
+              assigned_filters = find_code(gui, "_apply_assigned_filters")
+              assert refresh_assigned and {"customer_name", "subscriber_name"} <= set(refresh_assigned.co_consts)
+              assert assigned_filters and "setRowHidden" in assigned_filters.co_names
+              assert assigned_filters and "assigned_filters" in assigned_filters.co_names
               assert queue_window and "read_batch_size" in queue_window.co_consts
               assert load_config and {
                   "1giulYOsX2gjqmgrLqk9fyiOePNhMe-lJ6IIm8cBDBZI",

@@ -332,7 +332,8 @@ class Ledger:
             try:
                 rows = db.execute(
                     """SELECT a.ticket_key, a.transaction_id, a.subscriber_id,
-                              a.service, a.assignee, a.created_at
+                              a.service, a.customer_name, a.subscriber_name,
+                              a.assignee, a.created_at
                        FROM assignments a
                        WHERE a.onebss_saved = 1
                          AND (a.sheet_timestamp LIKE ? OR
@@ -348,7 +349,7 @@ class Ledger:
                 return []
         keys = (
             "ledger_key", "transaction_id", "subscriber_id", "service",
-            "assignee", "created_at",
+            "customer_name", "subscriber_name", "assignee", "created_at",
         )
         return [dict(zip(keys, row, strict=True)) for row in rows]
 
@@ -378,18 +379,41 @@ class Ledger:
         return bool(row and row[0] == "1")
 
     def queue_reassignment(self, ledger_key: str, previous: str, requested: str) -> None:
+        self.queue_reassignments([(ledger_key, previous)], requested)
+
+    def queue_reassignments(
+        self, changes: list[tuple[str, str]], requested: str,
+    ) -> int:
+        requested = requested.strip()
+        if not requested:
+            raise ValueError("Hãy chọn nhân sự nhận mới.")
+        if not changes:
+            return 0
         with self.connect() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS local_reassignments (
                 command_id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_key TEXT NOT NULL,
                 previous_assignee TEXT NOT NULL, requested_assignee TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'queued', error TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL)""")
-            db.execute(
-                """INSERT INTO local_reassignments
-                   (ledger_key, previous_assignee, requested_assignee, created_at)
-                   VALUES (?, ?, ?, ?)""",
-                (ledger_key, previous, requested, datetime.now(timezone.utc).isoformat()),
-            )
+            before = db.total_changes
+            now = datetime.now(timezone.utc).isoformat()
+            for ledger_key, previous in changes:
+                db.execute(
+                    """INSERT INTO local_reassignments
+                       (ledger_key, previous_assignee, requested_assignee, created_at)
+                       SELECT ?, ?, ?, ?
+                       WHERE NOT EXISTS (
+                           SELECT 1 FROM local_reassignments
+                           WHERE ledger_key = ? AND previous_assignee = ?
+                             AND requested_assignee = ?
+                             AND status IN ('queued', 'processing')
+                       )""",
+                    (
+                        ledger_key, previous, requested, now,
+                        ledger_key, previous, requested,
+                    ),
+                )
+            return db.total_changes - before
 
     def next_reassignment(self) -> dict[str, str] | None:
         with self.connect() as db:

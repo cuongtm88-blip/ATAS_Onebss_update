@@ -72,8 +72,16 @@ def test_queue_reassignment_does_not_read_table_item_after_modal_refresh(monkeyp
     calls = {}
 
     class Table:
-        def currentRow(self):
-            return 0
+        class Row:
+            def row(self):
+                return 0
+
+        class Selection:
+            def selectedRows(self):
+                return [Table.Row()]
+
+        def selectionModel(self):
+            return Table.Selection()
 
         def item(self, _row, _column):
             return item
@@ -86,8 +94,9 @@ def test_queue_reassignment_does_not_read_table_item_after_modal_refresh(monkeyp
         def __init__(self, *_args, **_kwargs):
             pass
 
-        def queue_reassignment(self, *args):
+        def queue_reassignments(self, *args):
             calls["queue"] = args
+            return len(args[0])
 
     def confirm(*_args):
         # A table refresh during the modal invalidates the original C++ item.
@@ -107,8 +116,8 @@ def test_queue_reassignment_does_not_read_table_item_after_modal_refresh(monkeyp
 
     gui.ATSOneBSSWindow._queue_reassignment(Window())
 
-    assert calls["queue"] == ("ledger-key", "Người cũ", "Người mới")
-    assert "GD-123" in calls["log"]
+    assert calls["queue"] == ([("ledger-key", "Người cũ")], "Người mới")
+    assert "Đã đưa 1/1 yêu cầu giao lại" in calls["log"]
 
 
 def test_login_does_not_receive_exclusions(monkeypatch):

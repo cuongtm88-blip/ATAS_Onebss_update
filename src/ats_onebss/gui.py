@@ -20,6 +20,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     QObject,
     QDate,
+    QItemSelectionModel,
     QProcess,
     QProcessEnvironment,
     Qt,
@@ -840,15 +841,35 @@ class ATSOneBSSWindow(QMainWindow):
         assigned_tools.addWidget(self.refresh_assigned_button)
         assigned_tools.addStretch(1)
         assigned_layout.addLayout(assigned_tools)
+        assigned_filter_layout = QHBoxLayout()
+        self.assigned_filters: list[QLineEdit] = []
+        filter_hints = (
+            "Lọc mã giao dịch", "Lọc mã thuê bao", "Lọc dịch vụ",
+            "Lọc tên KH / thuê bao", "Lọc người nhận", "Lọc thời điểm",
+        )
+        for hint in filter_hints:
+            field = QLineEdit()
+            field.setPlaceholderText(hint)
+            field.textChanged.connect(self._apply_assigned_filters)
+            self.assigned_filters.append(field)
+            assigned_filter_layout.addWidget(field, 1)
+        assigned_layout.addLayout(assigned_filter_layout)
         self.assigned_table = QTableWidget()
-        self.assigned_table.setColumnCount(5)
+        self.assigned_table.setColumnCount(6)
         self.assigned_table.setHorizontalHeaderLabels(
-            ["Mã giao dịch", "Mã thuê bao", "Dịch vụ", "Người nhận", "Thời điểm giao"]
+            [
+                "Mã giao dịch", "Mã thuê bao", "Dịch vụ",
+                "Tên KH / Tên thuê bao", "Người nhận", "Thời điểm giao",
+            ]
         )
         self.assigned_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.assigned_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.assigned_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.assigned_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.assigned_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        header = self.assigned_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        for column, width in enumerate((190, 145, 150, 300, 165, 210)):
+            self.assigned_table.setColumnWidth(column, width)
+        header.setStretchLastSection(False)
         assigned_layout.addWidget(self.assigned_table, 1)
         reassign_tools = QHBoxLayout()
         reassign_tools.addWidget(QLabel("Giao lại cho:"))
@@ -1829,40 +1850,134 @@ class ATSOneBSSWindow(QMainWindow):
 
     def _refresh_assigned(self) -> None:
         if not self.database_path or not self.database_path.is_file():
-            self.assigned_table.setRowCount(0)
+            if self.assigned_table.rowCount():
+                self.assigned_table.setRowCount(0)
+            self._assigned_snapshot = ()
             return
         day = self.assigned_date.date().toString("yyyy-MM-dd")
         rows = Ledger(self.database_path, initialize=False).assigned_rows(day)
+        snapshot = tuple(
+            tuple(str(record.get(key, "")) for key in (
+                "ledger_key", "transaction_id", "subscriber_id", "service",
+                "customer_name", "subscriber_name", "assignee", "created_at",
+            ))
+            for record in rows
+        )
+        if snapshot == getattr(self, "_assigned_snapshot", None):
+            return
+        selected_keys = {
+            item.data(Qt.UserRole)[0]
+            for row_index in self.assigned_table.selectionModel().selectedRows()
+            if (item := self.assigned_table.item(row_index.row(), 0)) is not None
+            and item.data(Qt.UserRole)
+        }
+        self._assigned_snapshot = snapshot
         self.assigned_table.setRowCount(len(rows))
+        row_by_key: dict[str, int] = {}
         for ri, record in enumerate(rows):
-            values = [record["transaction_id"], record["subscriber_id"], record["service"], record["assignee"], record["created_at"]]
+            row_by_key[record["ledger_key"]] = ri
+            display_name = " — ".join(
+                value for value in (
+                    record.get("customer_name", ""),
+                    record.get("subscriber_name", ""),
+                ) if value
+            )
+            values = [
+                record["transaction_id"], record["subscriber_id"],
+                record["service"], display_name, record["assignee"],
+                record["created_at"],
+            ]
             for ci, value in enumerate(values):
                 item = QTableWidgetItem(value)
+                item.setToolTip(value)
                 if ci == 0:
                     item.setData(Qt.UserRole, (record["ledger_key"], record["assignee"]))
                 self.assigned_table.setItem(ri, ci, item)
+        selection = self.assigned_table.selectionModel()
+        for ledger_key in selected_keys & row_by_key.keys():
+            index = self.assigned_table.model().index(row_by_key[ledger_key], 0)
+            selection.select(
+                index,
+                QItemSelectionModel.SelectionFlag.Select
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        self._apply_assigned_filters()
+
+    def _apply_assigned_filters(self, *_args) -> None:
+        if not hasattr(self, "assigned_filters"):
+            return
+        terms = [
+            unicodedata.normalize("NFC", field.text()).strip().casefold()
+            for field in self.assigned_filters
+        ]
+        for row in range(self.assigned_table.rowCount()):
+            visible = True
+            for column, term in enumerate(terms):
+                if not term:
+                    continue
+                item = self.assigned_table.item(row, column)
+                value = unicodedata.normalize(
+                    "NFC", item.text() if item else ""
+                ).casefold()
+                if term not in value:
+                    visible = False
+                    break
+            self.assigned_table.setRowHidden(row, not visible)
+            if not visible:
+                index = self.assigned_table.model().index(row, 0)
+                self.assigned_table.selectionModel().select(
+                    index,
+                    QItemSelectionModel.SelectionFlag.Deselect
+                    | QItemSelectionModel.SelectionFlag.Rows,
+                )
 
     def _queue_reassignment(self) -> None:
-        row = self.assigned_table.currentRow()
-        item = self.assigned_table.item(row, 0) if row >= 0 else None
-        data = item.data(Qt.UserRole) if item else None
+        selected_rows = self.assigned_table.selectionModel().selectedRows()
+        selected: list[tuple[str, str, str]] = []
+        for row_index in selected_rows:
+            item = self.assigned_table.item(row_index.row(), 0)
+            data = item.data(Qt.UserRole) if item else None
+            if data:
+                selected.append((str(data[0]), str(data[1]), item.text()))
         requested = self.reassign_assignee_combo.currentText().strip()
-        if not data or not requested:
-            QMessageBox.information(self, "Chọn phiếu", "Hãy chọn phiếu và nhân sự nhận mới.")
+        if not selected or not requested:
+            QMessageBox.information(
+                self, "Chọn phiếu", "Hãy chọn một hoặc nhiều phiếu và nhân sự nhận mới."
+            )
             return
-        # QMessageBox.question runs a nested Qt event loop. The assigned
-        # table refresh timer can replace its items while the dialog is open,
-        # invalidating the Python wrapper before this handler resumes.
-        transaction_id = item.text()
-        ledger_key, previous = data
-        if previous == requested:
-            QMessageBox.information(self, "Không cần giao lại", "Phiếu đã được giao cho nhân sự này.")
+        changes = [(key, previous) for key, previous, _ticket in selected if previous != requested]
+        already_assigned = len(selected) - len(changes)
+        if not changes:
+            QMessageBox.information(
+                self, "Không cần giao lại", "Các phiếu chọn đã được giao cho nhân sự này."
+            )
             return
-        if QMessageBox.question(self, "Xác nhận giao lại", f"Giao lại {transaction_id} từ {previous} cho {requested}?\nApp sẽ cập nhật OneBSS, gửi SMS theo thao tác giao của OneBSS và sửa đúng dòng Google Sheet.", QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+        ticket_list = ", ".join(ticket for _key, _previous, ticket in selected[:5])
+        if len(selected) > 5:
+            ticket_list += f" và {len(selected) - 5} phiếu khác"
+        already_note = (
+            f"\nBỏ qua {already_assigned} phiếu đã thuộc người nhận này."
+            if already_assigned else ""
+        )
+        confirmation = (
+            f"Giao lại {len(changes)} phiếu cho {requested}?\n"
+            f"{ticket_list}{already_note}\n"
+            "App sẽ cập nhật OneBSS, gửi SMS theo thao tác giao của OneBSS "
+            "và sửa đúng các dòng Google Sheet."
+        )
+        if QMessageBox.question(
+            self, "Xác nhận giao lại", confirmation,
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel,
+        ) != QMessageBox.Yes:
             return
         try:
-            Ledger(self.database_path, initialize=False).queue_reassignment(ledger_key, previous, requested)
-            self._append_log(f"Đã đưa yêu cầu giao lại {transaction_id} cho {requested} vào hàng đợi nền.")
+            queued = Ledger(
+                self.database_path, initialize=False
+            ).queue_reassignments(changes, requested)
+            self._append_log(
+                f"Đã đưa {queued}/{len(changes)} yêu cầu giao lại cho {requested} "
+                "vào hàng đợi nền."
+            )
         except Exception as error:
             QMessageBox.warning(self, "Không tạo được yêu cầu", str(error))
 

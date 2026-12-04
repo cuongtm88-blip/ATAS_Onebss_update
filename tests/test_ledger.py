@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 
 from ats_onebss.ledger import Ledger
@@ -265,3 +266,34 @@ def test_local_reassignment_queue_has_single_ordered_consumer(tmp_path):
 
     ledger.finish_local_reassignment(int(retried["command_id"]))
     assert ledger.next_reassignment() is None
+
+
+def test_assigned_rows_include_customer_and_subscriber_names(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db")
+    ticket = Ticket(
+        "GD1", "TB1", "Fiber", customer_name="Khách hàng A",
+        subscriber_name="Thuê bao B",
+    )
+    assignment = ledger.stage(
+        Assignment(ticket, ("Người A",), Decimal("10"), 1)
+    )
+    ledger.mark(assignment, "onebss_saved")
+
+    rows = ledger.assigned_rows(datetime.now().strftime("%Y-%m-%d"))
+
+    assert len(rows) == 1
+    assert rows[0]["customer_name"] == "Khách hàng A"
+    assert rows[0]["subscriber_name"] == "Thuê bao B"
+
+
+def test_batch_reassignment_queue_is_ordered_and_avoids_duplicate_pending_commands(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db")
+    changes = [("GD1|TB1", "Người A"), ("GD2|TB2", "Người B")]
+
+    assert ledger.queue_reassignments(changes, "Người C") == 2
+    assert ledger.queue_reassignments(changes, "Người C") == 0
+    first = ledger.next_reassignment()
+    second = ledger.next_reassignment()
+
+    assert first["ledger_key"] == "GD1|TB1"
+    assert second["ledger_key"] == "GD2|TB2"

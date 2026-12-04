@@ -560,6 +560,30 @@ async def _visible(locator: Locator, timeout_ms: int = 30_000) -> Locator:
     raise RuntimeError("Không tìm thấy phần tử đang hiển thị")
 
 
+async def _click_dialog_action(dialog: Locator, label: str) -> None:
+    """Activate a verified dialog link without relying on viewport coordinates.
+
+    OneBSS can render the assignment dialog taller than Chromium's viewport.
+    In that case Playwright resolves the visible link but cannot scroll it into
+    the viewport, and a normal click waits until timeout. DOM ``click()`` still
+    dispatches the link's application handler after we have verified that the
+    unique target is rendered and enabled.
+    """
+    action = await _visible(dialog.locator("a", has_text=label))
+    await action.evaluate(
+        """element => {
+            if (!element.isConnected || element.getClientRects().length === 0) {
+                throw new Error('Dialog action is no longer rendered');
+            }
+            if (element.hasAttribute('disabled') ||
+                element.getAttribute('aria-disabled') === 'true') {
+                throw new Error('Dialog action is disabled');
+            }
+            element.click();
+        }"""
+    )
+
+
 async def _set_hidden_checkbox(checkbox: Locator, checked: bool) -> None:
     """Toggle a Syncfusion checkbox whose native input is off-screen."""
     await checkbox.evaluate(
@@ -1785,14 +1809,12 @@ class OneBSSClient:
 
     async def _save_and_send_sms(self, dialog: Locator) -> None:
         assert self.page
-        save = await _visible(dialog.locator("a", has_text="Ghi lại"))
-        await save.click()
+        await _click_dialog_action(dialog, "Ghi lại")
         await self.page.wait_for_timeout(750)
         await self.page.wait_for_function(
             "() => !document.querySelector('.overlay-common.show')"
         )
-        sms = await _visible(dialog.locator("a", has_text="Gửi SMS"))
-        await sms.click()
+        await _click_dialog_action(dialog, "Gửi SMS")
         confirmation = await _visible(
             self.page.locator(".el-message-box__wrapper").filter(
                 has_text="Bạn có chắc chắn gửi SMS"
@@ -2140,8 +2162,7 @@ class OneBSSClient:
                 await name_filter.fill("")
                 await name_filter.press("Enter")
 
-        save = await _visible(dialog.locator("a", has_text="Ghi lại"))
-        await save.click()
+        await _click_dialog_action(dialog, "Ghi lại")
         # Saving re-renders names using OneBSS's own Unicode representation.
         # Waiting for the Excel spelling can time out even after a successful
         # save. Wait for the save/loading cycle instead.
@@ -2152,8 +2173,7 @@ class OneBSSClient:
 
         # Requirement: click Send SMS and accept the website's confirmation,
         # but do not wait for or infer delivery success.
-        sms = await _visible(dialog.locator("a", has_text="Gửi SMS"))
-        await sms.click()
+        await _click_dialog_action(dialog, "Gửi SMS")
         confirmation = await _visible(
             self.page.locator(".el-message-box__wrapper").filter(
                 has_text="Bạn có chắc chắn gửi SMS"

@@ -8,6 +8,7 @@ from ats_onebss.browser import (
     BrowserSession,
     OneBSSClient,
     _contract_type_from_api,
+    _click_dialog_action,
     _installation_type_from_api,
     _province_from_address,
     _project_details_from_api,
@@ -15,6 +16,35 @@ from ats_onebss.browser import (
     _ticket_metadata_from_api,
 )
 from ats_onebss.models import ProjectRoute, ProjectRule, ServiceRule, Ticket
+
+
+def test_dialog_action_click_does_not_depend_on_viewport_coordinates(monkeypatch):
+    class Action:
+        def __init__(self):
+            self.script = None
+
+        async def evaluate(self, script):
+            self.script = script
+
+    class Dialog:
+        def __init__(self):
+            self.selector = None
+
+        def locator(self, selector, *, has_text):
+            self.selector = (selector, has_text)
+            return object()
+
+    action = Action()
+    dialog = Dialog()
+    wait = AsyncMock(return_value=action)
+    monkeypatch.setattr("ats_onebss.browser._visible", wait)
+
+    asyncio.run(_click_dialog_action(dialog, "Ghi lại"))
+
+    assert dialog.selector == ("a", "Ghi lại")
+    wait.assert_awaited_once()
+    assert "element.click()" in action.script
+    assert "getClientRects()" in action.script
 
 
 def test_detail_row_identity_requires_exact_transaction_and_subscriber_ids():

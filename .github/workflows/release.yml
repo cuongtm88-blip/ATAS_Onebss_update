@@ -108,6 +108,16 @@ jobs:
                   for value in plan_assignments.co_consts
               )
               browser = archive.extract("ats_onebss.browser")
+              dialog_action = find_code(browser, "_click_dialog_action")
+              assign_once = find_code(browser, "_assign_once")
+              save_and_send = find_code(browser, "_save_and_send_sms")
+              assert dialog_action and any(
+                  isinstance(value, str) and "getClientRects" in value
+                  and "element.click();" in value
+                  for value in dialog_action.co_consts
+              )
+              assert assign_once and "_click_dialog_action" in assign_once.co_names
+              assert save_and_send and "_click_dialog_action" in save_and_send.co_names
               attendance = archive.extract("ats_onebss.attendance")
               attendance_ui = archive.extract("ats_onebss.attendance_ui")
               calendar_sync = archive.extract("ats_onebss.calendar_sync")
@@ -206,6 +216,7 @@ jobs:
               print("Verified packaged count-status sheet field and bulk skipped-ticket assignment.")
               print("Verified packaged North queue window threshold and size.")
               print("Verified packaged outside-hours toggle and worker option.")
+              print("Verified packaged viewport-independent save and SMS actions.")
               print("Verified packaged calendar sync crash recovery before OneBSS startup and during cycles.")
           PY
       - uses: actions/upload-artifact@v4
@@ -232,6 +243,7 @@ jobs:
             - Áp dụng hệ số điểm dự án 1,2; đồng bộ công thức ngày/tháng và hỗ trợ chỉ định nhiều phiếu chưa giao.
             - Phục hồi Chromium khi tab Google Sheets crash trong lúc đồng bộ lịch, sau đó tiếp tục mở OneBSS.
             - Phiếu SMS Brandname có Kiểu lắp đặt “Tạo đơn hàng trả trước” được giao cố định cho Lê Đức Tuấn, không phụ thuộc VIP xử lý.
+            - Sửa thao tác Ghi lại/Gửi SMS không còn timeout khi link nằm ngoài viewport trong popup giao phiếu trên Chromium.
             - Chỉ định thủ công phiếu chưa giao được ưu tiên trước lịch sử người nhận cũ trên Google Sheet.
             - Quy tắc TRUYỀN HÌNH CÁP SAIGONTOURIST giao phiếu thuộc Fiber, Mega NT, Mega LT và Kênh Thuê Riêng cho Nguyễn Hoàng Dương, không ghi là dự án.
             - Mục tiêu tải theo lịch nghỉ chỉ giảm từ ngày nghỉ thực tế; ngày nghỉ tương lai chưa làm giảm mục tiêu.

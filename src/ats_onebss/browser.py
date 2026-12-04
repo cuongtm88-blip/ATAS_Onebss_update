@@ -1169,7 +1169,7 @@ class OneBSSClient:
         raise RuntimeError("Không tìm thấy bảng danh sách phiếu OneBSS")
 
     async def ensure_assignment_filters(self, assignment_status: str) -> None:
-        """Disable employee filtering and select Chưa giao/Tất cả."""
+        """Disable employee filtering and select the requested assignment status."""
         assert self.page
         summary = self.page.locator("#frmGiaoViecVIP .form-control.bold").filter(
             has_text="Lọc theo nhân viên"
@@ -1177,22 +1177,6 @@ class OneBSSClient:
         # OneBSS deployments render this popup in different wrapper levels;
         # the first page-level popup is the employee/status filter panel.
         panel = self.page.locator("#frmGiaoViecVIP .popupContainerControl1").first
-        # The current Vue build keeps the panel hidden and native Playwright
-        # uncheck() waits forever for visibility. Dispatch the same DOM events
-        # directly; the selected assignment status is already Tất cả when
-        # reassigning, so no dropdown interaction is required.
-        if assignment_status == "Tất cả":
-            checkbox = panel.locator("#chkLoc")
-            if await checkbox.count() and await checkbox.is_checked():
-                await checkbox.evaluate(
-                    """element => {
-                        element.checked = false;
-                        element.dispatchEvent(new Event('input', {bubbles: true}));
-                        element.dispatchEvent(new Event('change', {bubbles: true}));
-                    }"""
-                )
-                await self.page.wait_for_timeout(500)
-            return
         # Earlier runs may have hidden this legacy popup with an inline style.
         # Remove that style before asking Vue to display it again.
         await panel.evaluate("element => element.style.removeProperty('display')")
@@ -1205,7 +1189,14 @@ class OneBSSClient:
             await summary.click()
         checkbox = panel.locator("#chkLoc")
         if await checkbox.is_checked():
-            await checkbox.uncheck()
+            await checkbox.evaluate(
+                """element => {
+                    element.checked = false;
+                    element.dispatchEvent(new Event('input', {bubbles: true}));
+                    element.dispatchEvent(new Event('change', {bubbles: true}));
+                }"""
+            )
+            await self.page.wait_for_timeout(500)
         # Use the visible Select2 widget so Vue receives the same event sequence
         # as a human selection. The hidden native select alone does not update
         # this page's model reliably.

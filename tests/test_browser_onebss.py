@@ -80,6 +80,109 @@ def test_visible_grid_row_index_uses_current_page_row_order():
     assert asyncio.run(_visible_grid_row_index(Row())) == 2
 
 
+def test_reassignment_filter_changes_chua_giao_to_tat_ca(monkeypatch):
+    class Checkbox:
+        async def count(self):
+            return 1
+
+        async def is_checked(self):
+            return False
+
+    class Option:
+        async def count(self):
+            return 1
+
+        async def inner_text(self):
+            return select.selected
+
+    class Select:
+        selected = "Chưa giao"
+
+        def locator(self, selector):
+            if selector.startswith("xpath="):
+                return widget
+            return Option()
+
+        def nth(self, _index):
+            return self
+
+    select = Select()
+
+    class Clickable:
+        def __init__(self, callback=None):
+            self.callback = callback
+            self.clicked = False
+
+        async def click(self):
+            self.clicked = True
+            if self.callback:
+                self.callback()
+
+    option = Clickable(lambda: setattr(select, "selected", "Tất cả"))
+    widget = Clickable()
+
+    class Panel:
+        visible = False
+
+        def locator(self, selector):
+            if selector == "#chkLoc":
+                return Checkbox()
+            if selector == "select":
+                return select
+            raise AssertionError(selector)
+
+        async def evaluate(self, _script):
+            self.visible = False
+
+        async def is_visible(self):
+            return self.visible
+
+    panel = Panel()
+
+    class Summary:
+        async def click(self):
+            panel.visible = True
+
+    class Backdrop:
+        async def count(self):
+            return 0
+
+        async def is_visible(self):
+            return False
+
+        async def evaluate_all(self, _script):
+            pass
+
+    class Page:
+        def locator(self, selector, **kwargs):
+            if selector == "#frmGiaoViecVIP .form-control.bold":
+                return SimpleNamespace(filter=lambda **_kw: SimpleNamespace(first=Summary()))
+            if selector == "#frmGiaoViecVIP .popupContainerControl1":
+                return SimpleNamespace(first=panel)
+            if selector == "#frmGiaoViecVIP .popupContainerControl1Drop":
+                return Backdrop()
+            if selector == ".select2-container--open .select2-results__option":
+                assert kwargs["has_text"] == "Tất cả"
+                return option
+            raise AssertionError(selector)
+
+        async def wait_for_timeout(self, _ms):
+            pass
+
+    async def visible(locator):
+        return locator
+
+    monkeypatch.setattr("ats_onebss.browser._visible", visible)
+    client = OneBSSClient(SimpleNamespace())
+    client.page = Page()
+
+    asyncio.run(client.ensure_assignment_filters("Tất cả"))
+
+    assert widget.clicked
+    assert option.clicked
+    assert select.selected == "Tất cả"
+
+
 def test_detail_row_identity_requires_exact_transaction_and_subscriber_ids():
     class Cells:
         async def evaluate_all(self, _script):

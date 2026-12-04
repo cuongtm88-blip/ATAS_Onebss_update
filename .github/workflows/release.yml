@@ -108,6 +108,12 @@ jobs:
                   for value in plan_assignments.co_consts
               )
               browser = archive.extract("ats_onebss.browser")
+              assignment_filters = find_code(browser, "ensure_assignment_filters")
+              assert assignment_filters and "assignment_status" in assignment_filters.co_varnames
+              assert assignment_filters and any(
+                  isinstance(value, str) and ".select2-container" in value
+                  for value in assignment_filters.co_consts
+              )
               dialog_action = find_code(browser, "_click_dialog_action")
               set_grid_selection = find_code(browser, "_set_grid_row_selection")
               visible_row_index = find_code(browser, "_visible_grid_row_index")
@@ -247,6 +253,7 @@ jobs:
               print("Verified packaged North queue window threshold and size.")
               print("Verified packaged outside-hours toggle and worker option.")
               print("Verified packaged unassigned snapshot, dispatch pause and dated assigned-ticket reassignment.")
+              print("Verified reassignment switches the OneBSS status filter before searching.")
               print("Verified packaged viewport-independent save and SMS actions.")
               print("Verified packaged Syncfusion Grid selection API and rendered checkbox state check.")
               print("Verified packaged calendar sync crash recovery before OneBSS startup and during cycles.")

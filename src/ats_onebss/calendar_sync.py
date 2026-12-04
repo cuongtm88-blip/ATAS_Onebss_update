@@ -41,6 +41,11 @@ def _event_row(operation: str, key: str, record_type: str, payload: dict[str, st
         **payload,
         "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     })
+    # Google Sheets using a comma-decimal locale treats a pasted dot as a
+    # thousands separator (4.347826 becomes 4,347,826). Send this numeric
+    # field using the locale's decimal comma so it remains the intended value.
+    if values["deduction_percent"]:
+        values["deduction_percent"] = values["deduction_percent"].replace(".", ",")
     return [values[column] for column in CALENDAR_COLUMNS]
 
 

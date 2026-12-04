@@ -152,13 +152,15 @@ jobs:
               )
               assert plan_assignments and "skipped_reasons" in plan_assignments.co_varnames
               assert find_code(attendance, "default_leave_deduction_percent")
+              percent_parser = find_code(attendance, "_parse_deduction_percent")
+              assert percent_parser and "decimalized" in percent_parser.co_varnames
               availability = find_code(attendance, "monthly_availability_ratios")
               validate_calendar = find_code(attendance, "validate_calendar")
               assert availability and "deduction_percent" in availability.co_consts
               assert "effective_date" in availability.co_cellvars
               assert validate_calendar and "deduction_percent" in validate_calendar.co_consts
-              assert validate_calendar and "percent_text" in validate_calendar.co_varnames
-              assert validate_calendar and "replace" in validate_calendar.co_names
+              assert validate_calendar and "_parse_deduction_percent" in validate_calendar.co_names
+              assert percent_parser and "replace" in percent_parser.co_names
               dialog_init = find_code(attendance_ui, "__init__")
               table_filter = find_code(attendance_ui, "_refresh_leave_table")
               refresh_tables = find_code(attendance_ui, "_refresh_tables")
@@ -173,6 +175,8 @@ jobs:
               calendar_writer = find_code(browser, "append_calendar_events")
               assert calendar_writer and "L1" in calendar_writer.co_consts
               assert "export_rows" in calendar_writer.co_names
+              event_writer = find_code(calendar_sync, "_event_row")
+              assert event_writer and "," in event_writer.co_consts
               assert find_code(cli, "sync_attendance_calendar")
               process_available = find_code(cli, "process_available")
               local_reassign = find_code(cli, "process_local_reassignment")
@@ -235,7 +239,7 @@ jobs:
               } <= set(watch.co_names)
               print("Verified packaged VIP-skip handling.")
               print("Verified packaged SMS prepaid-order routing.")
-              print("Verified packaged attendance percentage and monthly filter.")
+              print("Verified packaged locale-safe attendance percentage sync and monthly filter.")
               print("Verified attendance deductions activate on leave dates.")
               print("Verified filtered leave rows delete their original calendar records.")
               print("Verified packaged region classification and project multiplier.")

@@ -88,6 +88,21 @@ def test_calendar_accepts_comma_decimal_from_sheet_locale():
     assert calendar["leave"][0]["deduction_percent"] == "4.347826"
 
 
+def test_calendar_recovers_decimal_percent_exported_as_thousands_groups():
+    calendar = validate_calendar({
+        "overrides": [],
+        "leave": [{
+            "member": "Trần Thị Thu Hằng",
+            "start_date": "2026-12-04",
+            "end_date": "2026-12-04",
+            "session": "full",
+            "deduction_percent": "4.347.826",
+        }],
+    })
+
+    assert calendar["leave"][0]["deduction_percent"] == "4.347826"
+
+
 def test_custom_half_day_deduction_is_half_of_daily_percent():
     calendar = validate_calendar({
         "overrides": [],

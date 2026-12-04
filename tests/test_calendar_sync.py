@@ -68,11 +68,34 @@ def test_calendar_sync_preserves_daily_deduction_percent(tmp_path):
 
     asyncio.run(sync_calendar(local, baseline, cloud_rows, append))
     assert len(cloud_rows[0]) == len(HEADER) == 12
-    assert cloud_rows[0][HEADER.index("deduction_percent")] == "3.75"
+    assert cloud_rows[0][HEADER.index("deduction_percent")] == "3,75"
     assert load_calendar(local)["leave"] == [leave]
 
     asyncio.run(sync_calendar(local, baseline, cloud_rows, append))
     assert len(cloud_rows) == 1
+
+
+def test_calendar_sync_recovers_sheet_value_with_grouped_decimal_dots(tmp_path):
+    local = tmp_path / "attendance_calendar.json"
+    baseline = tmp_path / "attendance_calendar.synced.json"
+    row = dict.fromkeys(HEADER, "")
+    row.update({
+        "event_id": "remote-event",
+        "operation": "put",
+        "record_type": "leave",
+        "record_key": "remote-key",
+        "member": "Trần Thị Thu Hằng",
+        "start_date": "2026-12-04",
+        "end_date": "2026-12-04",
+        "session": "full",
+        "deduction_percent": "4.347.826",
+    })
+
+    async def append(_rows):
+        raise AssertionError("Remote-only event must not be written again")
+
+    asyncio.run(sync_calendar(local, baseline, [[row[key] for key in HEADER]], append))
+    assert load_calendar(local)["leave"][0]["deduction_percent"] == "4.347826"
 
 
 def test_calendar_sync_reads_legacy_eleven_column_leave_rows(tmp_path):

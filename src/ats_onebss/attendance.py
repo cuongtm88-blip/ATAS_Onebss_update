@@ -12,6 +12,48 @@ CALENDAR_STATUSES = {"holiday", "workday"}
 LEAVE_SESSIONS = {"full", "morning", "afternoon"}
 
 
+def _parse_deduction_percent(value: object, member: str) -> Decimal:
+    """Parse percent values from app storage and Sheets locale-formatted cells."""
+    text = str(value).strip().replace("%", "").replace(" ", "")
+    candidates: list[str] = []
+
+    if "," in text and "." in text:
+        # The last punctuation mark is the decimal separator; the other one
+        # is a thousands separator (for example 1.234,5 or 1,234.5).
+        decimal_separator = "," if text.rfind(",") > text.rfind(".") else "."
+        thousands_separator = "." if decimal_separator == "," else ","
+        candidates.append(text.replace(thousands_separator, "").replace(decimal_separator, "."))
+    elif text.count(",") > 1:
+        # A decimal comma followed by grouping dots may be exported/displayed
+        # inconsistently; retain the last comma as the decimal separator.
+        candidates.append(text.replace(".", "").replace(",", "."))
+    elif text.count(".") > 1:
+        # Sheets in a Vietnamese locale can read a pasted "4.347826" as
+        # 4,347,826 and export it as "4.347.826". Prefer the decimal
+        # interpretation only when it is the sole interpretation in range.
+        collapsed = text.replace(".", "")
+        groups = text.split(".")
+        decimalized = groups[0] + "." + "".join(groups[1:])
+        try:
+            if Decimal(collapsed) > 100 and Decimal(decimalized) <= 100:
+                candidates.append(decimalized)
+            else:
+                candidates.append(collapsed)
+        except InvalidOperation:
+            candidates.append(decimalized)
+    elif "," in text:
+        candidates.append(text.replace(",", "."))
+    else:
+        candidates.append(text)
+
+    try:
+        return Decimal(candidates[0])
+    except (InvalidOperation, TypeError, ValueError) as error:
+        raise ValueError(
+            f"Mức trừ/ngày công của {member} không hợp lệ ({value!r})."
+        ) from error
+
+
 def _iso_date(value: object, label: str) -> str:
     try:
         return date.fromisoformat(str(value)).isoformat()
@@ -64,20 +106,7 @@ def validate_calendar(data: object) -> dict[str, Any]:
         }
         raw_percent = item.get("deduction_percent")
         if raw_percent not in (None, ""):
-            percent_text = str(raw_percent).strip()
-            # Google Sheets may return numeric cells using the spreadsheet's
-            # locale (for example "4,347826" in a comma-decimal locale).
-            # The calendar stores percentages as plain numeric values, so
-            # accept that representation when no decimal point is present.
-            if "," in percent_text and "." not in percent_text:
-                percent_text = percent_text.replace(",", ".")
-            try:
-                deduction_percent = Decimal(percent_text)
-            except (InvalidOperation, TypeError, ValueError) as error:
-                raise ValueError(
-                    f"Mức trừ/ngày công của {member} không hợp lệ "
-                    f"({raw_percent!r})."
-                ) from error
+            deduction_percent = _parse_deduction_percent(raw_percent, member)
             if not deduction_percent.is_finite() or not (
                 Decimal(0) <= deduction_percent <= Decimal(100)
             ):

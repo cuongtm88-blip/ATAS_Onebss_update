@@ -195,6 +195,10 @@ class AssignmentPopupError(RuntimeError):
     """A pre-save assignment-dialog failure that is safe to retry once."""
 
 
+class ReassignmentVerificationError(RuntimeError):
+    """A committed reassignment did not survive a fresh OneBSS read."""
+
+
 def _sheet_subscriber_key(value: str) -> str:
     """Normalize Sheet text markers, including a lone apostrophe for blank ids."""
     cleaned = value.strip()
@@ -2029,7 +2033,14 @@ class OneBSSClient:
                         f"{previous_assignee}={old_count}, {new_assignee}={new_count}"
                     )
                 await _close_assignment_dialogs(self.page)
+                await self._verify_reassignment_after_reload(
+                    ticket, previous_assignee, new_assignee
+                )
                 return
+            except ReassignmentVerificationError:
+                # The save/SMS step already ran. Never retry it automatically:
+                # that could send duplicate SMS or add a second assignee.
+                raise
             except Exception as error:
                 await _close_assignment_dialogs(self.page)
                 if popup_attempt:
@@ -2037,6 +2048,81 @@ class OneBSSClient:
                         f"Không giao lại được phiếu {ticket.key}: {error}"
                     ) from error
                 await self.page.wait_for_timeout(600)
+
+    async def _verify_reassignment_after_reload(
+        self, ticket: Ticket, previous_assignee: str, new_assignee: str
+    ) -> None:
+        """Confirm the new assignee from a newly opened OneBSS assignment dialog.
+
+        The first dialog can retain optimistic client-side rows after saving.
+        Closing it, refreshing the ticket grid, and opening a fresh dialog forces
+        OneBSS to provide the persisted assignment state before we update Sheet
+        or the local ledger.
+        """
+        assert self.page
+        try:
+            await _close_assignment_dialogs(self.page)
+            await self.ensure_assignment_filters("Tất cả")
+            await self.refresh_tickets()
+            grid = await self._main_grid()
+            await _set_grid_row_selection(grid, [])
+            row = await self._filter_main_grid_ticket(ticket)
+            await _set_grid_row_selection(grid, [await _visible_grid_row_index(row)])
+            await self.page.wait_for_timeout(750)
+            await self.page.wait_for_function(
+                """() => !Array.from(document.querySelectorAll(
+                    '.overlay-common.show'
+                  )).some(element => {
+                    const style = getComputedStyle(element);
+                    return style.display !== 'none' && style.visibility !== 'hidden';
+                  })"""
+            )
+            action = await _visible(
+                self.page.locator(
+                    "#frmGiaoViecVIP .list-actions-top a", has_text="Giao việc"
+                )
+            )
+            await action.click()
+            dialog, _employee_grid = await _visible_employee_grid(
+                self.page, self.session.config.timeout_ms
+            )
+            selected_rows = dialog.locator(".e-grid").first.locator(
+                ".e-gridcontent tr.e-row"
+            )
+            selected_text = " ".join(await selected_rows.all_inner_texts())
+            if ticket.transaction_id not in selected_text or (
+                ticket.subscriber_id and ticket.subscriber_id not in selected_text
+            ):
+                raise RuntimeError("Phiếu trong hộp xác minh không khớp mã cần giao lại")
+
+            assigned_grid = await _visible_assigned_grid(
+                dialog, self.session.config.timeout_ms
+            )
+            assigned_rows = assigned_grid.locator(".e-gridcontent tr.e-row")
+            deadline = asyncio.get_running_loop().time() + 8
+            old_count = new_count = -1
+            while asyncio.get_running_loop().time() < deadline:
+                old_count = await _assigned_name_count(
+                    assigned_rows, previous_assignee
+                )
+                new_count = await _assigned_name_count(assigned_rows, new_assignee)
+                if old_count == 0 and new_count == 1:
+                    await _close_assignment_dialogs(self.page)
+                    return
+                await self.page.wait_for_timeout(250)
+            raise RuntimeError(
+                f"đọc lại OneBSS vẫn thấy {previous_assignee}={old_count}, "
+                f"{new_assignee}={new_count}"
+            )
+        except Exception as error:
+            try:
+                await _close_assignment_dialogs(self.page)
+            except Exception:
+                pass
+            raise ReassignmentVerificationError(
+                f"Giao lại {ticket.transaction_id} chưa được xác minh sau khi tải lại: {error}. "
+                "Google Sheet và sổ giao chưa được cập nhật; cần kiểm tra OneBSS trước khi thử lại."
+            ) from error
 
     async def _assign_once(self, assignments: list[Assignment]) -> None:
         if not assignments:

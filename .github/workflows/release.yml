@@ -115,6 +115,8 @@ jobs:
                   for value in assignment_filters.co_consts
               )
               dialog_action = find_code(browser, "_click_dialog_action")
+              reassign_ticket = find_code(browser, "reassign")
+              verify_reassignment = find_code(browser, "_verify_reassignment_after_reload")
               set_grid_selection = find_code(browser, "_set_grid_row_selection")
               visible_row_index = find_code(browser, "_visible_grid_row_index")
               assign_once = find_code(browser, "_assign_once")
@@ -136,6 +138,10 @@ jobs:
               )
               assert assign_once and "_click_dialog_action" in assign_once.co_names
               assert save_and_send and "_click_dialog_action" in save_and_send.co_names
+              assert reassign_ticket and "_verify_reassignment_after_reload" in reassign_ticket.co_names
+              assert verify_reassignment and {
+                  "refresh_tickets", "ensure_assignment_filters", "_assigned_name_count",
+              } <= set(verify_reassignment.co_names)
               attendance = archive.extract("ats_onebss.attendance")
               attendance_ui = archive.extract("ats_onebss.attendance_ui")
               calendar_sync = archive.extract("ats_onebss.calendar_sync")

@@ -3,10 +3,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from ats_onebss.browser import (
     BrowserProfileInUseError,
     BrowserSession,
     OneBSSClient,
+    ReassignmentVerificationError,
     _contract_type_from_api,
     _click_dialog_action,
     _set_grid_row_selection,
@@ -177,10 +180,102 @@ def test_reassignment_filter_changes_chua_giao_to_tat_ca(monkeypatch):
     client.page = Page()
 
     asyncio.run(client.ensure_assignment_filters("Tất cả"))
-
     assert widget.clicked
     assert option.clicked
     assert select.selected == "Tất cả"
+
+
+def test_reassignment_verification_reopens_onebss_and_rejects_stale_owner(monkeypatch):
+    events = []
+
+    class Locator:
+        def __init__(self, *, rows=()):
+            self.rows = rows
+
+        def locator(self, _selector):
+            return self
+
+        @property
+        def first(self):
+            return self
+
+        async def all_inner_texts(self):
+            return list(self.rows)
+
+        async def click(self):
+            events.append("open-assignment-dialog")
+
+    class Page:
+        def locator(self, _selector, **_kwargs):
+            return Locator()
+
+        async def wait_for_timeout(self, _ms):
+            pass
+
+        async def wait_for_function(self, _script):
+            pass
+
+    class Grid:
+        pass
+
+    class Row:
+        pass
+
+    class Dialog:
+        def locator(self, _selector):
+            return Locator(rows=["NDH-LD/00485965 dvk000bk3"])
+
+    class AssignedGrid:
+        def locator(self, _selector):
+            return Locator()
+
+    client = OneBSSClient(
+        SimpleNamespace(config=SimpleNamespace(timeout_ms=1000))
+    )
+    client.page = Page()
+
+    async def close_dialogs(_page):
+        events.append("close-dialog")
+
+    async def set_selection(_grid, _indexes):
+        events.append("select-ticket")
+
+    async def visible_employee_grid(_page, _timeout):
+        return Dialog(), Grid()
+
+    async def assigned_grid(_dialog, _timeout):
+        return AssignedGrid()
+
+    async def visible(locator):
+        return locator
+
+    async def name_count(_rows, name):
+        return 1 if name == "Lê Đức Tuấn" else 0
+
+    monkeypatch.setattr("ats_onebss.browser._close_assignment_dialogs", close_dialogs)
+    monkeypatch.setattr("ats_onebss.browser._set_grid_row_selection", set_selection)
+    monkeypatch.setattr("ats_onebss.browser._visible_employee_grid", visible_employee_grid)
+    monkeypatch.setattr("ats_onebss.browser._visible_assigned_grid", assigned_grid)
+    monkeypatch.setattr("ats_onebss.browser._visible", visible)
+    monkeypatch.setattr("ats_onebss.browser._assigned_name_count", name_count)
+    monkeypatch.setattr("ats_onebss.browser._visible_grid_row_index", AsyncMock(return_value=0))
+    monkeypatch.setattr(client, "ensure_assignment_filters", AsyncMock())
+    monkeypatch.setattr(client, "refresh_tickets", AsyncMock())
+    monkeypatch.setattr(client, "_main_grid", AsyncMock(return_value=Grid()))
+    monkeypatch.setattr(client, "_filter_main_grid_ticket", AsyncMock(return_value=Row()))
+
+    ticket = Ticket("NDH-LD/00485965", "dvk000bk3", "Dịch vụ CNTT")
+    with pytest.raises(ReassignmentVerificationError, match="đọc lại OneBSS"):
+        asyncio.run(
+            client._verify_reassignment_after_reload(
+                ticket, "Lê Đức Tuấn", "Trần Thị Thu Hằng"
+            )
+        )
+
+    assert "open-assignment-dialog" in events
+    assert events.count("close-dialog") >= 2
+    client.ensure_assignment_filters.assert_awaited_once_with("Tất cả")
+    client.refresh_tickets.assert_awaited_once()
 
 
 def test_detail_row_identity_requires_exact_transaction_and_subscriber_ids():

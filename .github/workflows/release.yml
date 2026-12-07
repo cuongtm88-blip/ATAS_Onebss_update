@@ -228,6 +228,7 @@ jobs:
               assert pause_control and "set_dispatch_paused" in pause_control.co_names
               assert queue_reassign_ui and "queue_reassignments" in queue_reassign_ui.co_names
               assert queue_reassign_ui and "selectedRows" in queue_reassign_ui.co_names
+              assert queue_reassign_ui and "isRowHidden" in queue_reassign_ui.co_names
               assert queue_reassign_ui and "text" in queue_reassign_ui.co_names
               refresh_assigned = find_code(gui, "_refresh_assigned")
               assigned_filters = find_code(gui, "_apply_assigned_filters")

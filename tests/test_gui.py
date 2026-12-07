@@ -83,6 +83,9 @@ def test_queue_reassignment_does_not_read_table_item_after_modal_refresh(monkeyp
         def selectionModel(self):
             return Table.Selection()
 
+        def isRowHidden(self, _row):
+            return False
+
         def item(self, _row, _column):
             return item
 
@@ -118,6 +121,81 @@ def test_queue_reassignment_does_not_read_table_item_after_modal_refresh(monkeyp
 
     assert calls["queue"] == ([("ledger-key", "Người cũ")], "Người mới")
     assert "Đã đưa 1/1 yêu cầu giao lại" in calls["log"]
+
+
+def test_reassignment_ignores_selected_rows_hidden_by_filters(monkeypatch):
+    calls = {}
+    visible_rows = {2, 8, 15}
+    selected_range = range(2, 16)
+
+    class Index:
+        def __init__(self, row):
+            self._row = row
+
+        def row(self):
+            return self._row
+
+    class Item:
+        def __init__(self, row):
+            self.row = row
+
+        def data(self, _role):
+            return (f"key-{self.row}", "Người cũ")
+
+        def text(self):
+            return f"GD-{self.row}"
+
+    class Selection:
+        def selectedRows(self):
+            return [Index(row) for row in selected_range]
+
+        def select(self, _index, _flags):
+            pass
+
+    class Table:
+        def selectionModel(self):
+            return Selection()
+
+        def isRowHidden(self, row):
+            return row not in visible_rows
+
+        def item(self, row, _column):
+            return Item(row)
+
+    class Assignee:
+        def currentText(self):
+            return "Đoàn Hải Hà"
+
+    class FakeLedger:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def queue_reassignments(self, changes, requested):
+            calls["queue"] = (changes, requested)
+            return len(changes)
+
+    def confirm(_parent, _title, message, *_args):
+        calls["confirmation"] = message
+        return gui.QMessageBox.Yes
+
+    class Window:
+        assigned_table = Table()
+        reassign_assignee_combo = Assignee()
+        database_path = Path("/tmp/ledger.sqlite")
+
+        def _append_log(self, _message):
+            pass
+
+    monkeypatch.setattr(gui, "Ledger", FakeLedger)
+    monkeypatch.setattr(gui.QMessageBox, "question", confirm)
+
+    gui.ATSOneBSSWindow._queue_reassignment(Window())
+
+    assert calls["queue"] == (
+        ([(f"key-{row}", "Người cũ") for row in sorted(visible_rows)], "Đoàn Hải Hà")
+    )
+    assert "Giao lại 3 phiếu" in calls["confirmation"]
+    assert "Bỏ qua 11 dòng đang bị ẩn" in calls["confirmation"]
 
 
 def test_login_does_not_receive_exclusions(monkeypatch):

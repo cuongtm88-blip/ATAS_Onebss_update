@@ -1981,7 +1981,20 @@ class ATSOneBSSWindow(QMainWindow):
                 )
 
     def _queue_reassignment(self) -> None:
-        selected_rows = self.assigned_table.selectionModel().selectedRows()
+        selection_model = self.assigned_table.selectionModel()
+        all_selected_rows = selection_model.selectedRows()
+        selected_rows = [
+            index for index in all_selected_rows
+            if not self.assigned_table.isRowHidden(index.row())
+        ]
+        hidden_selection_count = len(all_selected_rows) - len(selected_rows)
+        for index in all_selected_rows:
+            if self.assigned_table.isRowHidden(index.row()):
+                selection_model.select(
+                    index,
+                    QItemSelectionModel.SelectionFlag.Deselect
+                    | QItemSelectionModel.SelectionFlag.Rows,
+                )
         selected: list[tuple[str, str, str]] = []
         for row_index in selected_rows:
             item = self.assigned_table.item(row_index.row(), 0)
@@ -2008,9 +2021,13 @@ class ATSOneBSSWindow(QMainWindow):
             f"\nBỏ qua {already_assigned} phiếu đã thuộc người nhận này."
             if already_assigned else ""
         )
+        hidden_note = (
+            f"\nBỏ qua {hidden_selection_count} dòng đang bị ẩn bởi bộ lọc."
+            if hidden_selection_count else ""
+        )
         confirmation = (
             f"Giao lại {len(changes)} phiếu cho {requested}?\n"
-            f"{ticket_list}{already_note}\n"
+            f"{ticket_list}{already_note}{hidden_note}\n"
             "App sẽ cập nhật OneBSS, gửi SMS theo thao tác giao của OneBSS "
             "và sửa đúng các dòng Google Sheet."
         )

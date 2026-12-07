@@ -13,7 +13,7 @@ wheels = [
 
 [[package]]
 name = "ats-onebss"
-version = "0.9.108"
+version = "0.9.109"
 source = { editable = "." }
 dependencies = [
     { name = "openpyxl" },

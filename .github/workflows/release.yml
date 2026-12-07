@@ -137,6 +137,14 @@ jobs:
                   for value in dialog_action.co_consts
               )
               assert assign_once and "_click_dialog_action" in assign_once.co_names
+              assert assign_once and {
+                  "_wait_for_ticket_detail", "_ticket_row", "_set_grid_row_selection",
+              } <= set(assign_once.co_names)
+              assert assign_once and any(
+                  isinstance(value, str)
+                  and "chưa nạp chi tiết phiếu đầu lô" in value
+                  for value in assign_once.co_consts
+              )
               assert save_and_send and "_click_dialog_action" in save_and_send.co_names
               assert reassign_ticket and "_verify_reassignment_after_reload" in reassign_ticket.co_names
               assert verify_reassignment and {
@@ -302,6 +310,7 @@ jobs:
         with:
           files: release-assets/*
           body: |
+            - Sửa giao phiếu theo lô: kích hoạt và xác minh phiếu đầu tiên để OneBSS nạp ngày giao việc, sau đó tích lại chính xác checkbox của cả lô trước khi mở popup nhân viên.
             - Bản tiêu chuẩn dành riêng cho Miền Bắc, phát triển từ mã nguồn ATS OneBSS 0.9.41.
             - Chỉ đóng gói cấu hình, quy tắc và workbook Miền Bắc.
             - Gói ứng dụng chỉ dành cho macOS Apple Silicon.

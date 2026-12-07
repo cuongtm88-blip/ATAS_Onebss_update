@@ -2136,7 +2136,29 @@ class OneBSSClient:
         # for a moment. Never let that stale dialog cover the next batch.
         await _close_assignment_dialogs(self.page)
 
-        # Never inherit a selection from the previous batch.
+        # OneBSS populates its assignment date and detail state only after a
+        # ticket row is activated. Setting checkbox selection through the Grid
+        # API alone is not enough; the page may otherwise reject "Giao việc"
+        # with "Hãy nhập ngày giao việc" and never render the employee grid.
+        grid = await self._main_grid()
+        await _set_grid_row_selection(grid, [])
+
+        first_ticket = assignments[0].ticket
+        first_row = await self._ticket_row(first_ticket)
+        data_cell = first_row.locator("td.e-rowcell:not(.e-gridchkbox)").first
+        if await data_cell.count():
+            await data_cell.click()
+        else:
+            await first_row.click()
+        if not await self._wait_for_ticket_detail(first_ticket):
+            raise AssignmentPopupError(
+                f"OneBSS chưa nạp chi tiết phiếu đầu lô {first_ticket.key}; "
+                "đã dừng trước khi mở popup giao việc"
+            )
+
+        # Reacquire the grid after OneBSS updates the detail panel, then set
+        # the exact batch selection. Clicking the first row may itself toggle
+        # row selection, so never rely on that incidental state.
         grid = await self._main_grid()
         await _set_grid_row_selection(grid, [])
 

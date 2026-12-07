@@ -1,5 +1,11 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.109
+
+Trước khi giao mỗi lô, app click phiếu đầu tiên và xác nhận OneBSS đã nạp đúng
+chi tiết phiếu. Sau đó app đặt lại chính xác checkbox của cả lô rồi mới mở popup
+giao việc, tránh lỗi thiếu ngày giao việc do chỉ chọn checkbox.
+
 ## Bản tiêu chuẩn Miền Bắc 0.9.63
 
 Phiên bản 0.9.63 cho phép điều kiện của một dịch vụ trong sheet `Group DV` là

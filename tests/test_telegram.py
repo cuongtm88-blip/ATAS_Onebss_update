@@ -208,8 +208,10 @@ def test_safe_error_redacts_token():
     )
 
 
-def test_otp_accepts_only_numeric_code_from_configured_chat(monkeypatch):
+def test_otp_accepts_only_numeric_code_from_configured_chat(monkeypatch, tmp_path):
     messages = []
+    waiter_path = tmp_path / "otp.waiting"
+    monkeypatch.setattr(telegram, "_otp_waiter_path", lambda _chat: waiter_path)
     batches = iter([
         [{"update_id": 10, "message": {"chat": {"id": 123}, "text": "123456"}}],
         [
@@ -217,13 +219,28 @@ def test_otp_accepts_only_numeric_code_from_configured_chat(monkeypatch):
             {"update_id": 12, "message": {"chat": {"id": 123}, "text": "/otp 908172"}},
         ],
     ])
-    monkeypatch.setattr(telegram, "_telegram_updates", lambda *_args: next(batches))
+    def fake_updates(*_args):
+        assert telegram._otp_waiter_active("123")
+        return next(batches)
+
+    monkeypatch.setattr(telegram, "_telegram_updates", fake_updates)
     monkeypatch.setattr(
         telegram, "send_message", lambda _token, _chat, message: messages.append(message)
     )
 
     assert telegram.wait_for_otp("TOKEN", "123", "Miền Bắc", 2) == "908172"
     assert "OTP" in messages[0]
+    assert not waiter_path.exists()
+
+
+def test_numeric_ticket_is_only_routed_as_otp_during_otp_wait(monkeypatch, tmp_path):
+    waiter_path = tmp_path / "otp.waiting"
+    monkeypatch.setattr(telegram, "_otp_waiter_path", lambda _chat: waiter_path)
+    update = {"message": {"chat": {"id": 123, "type": "private"}, "text": "00054252"}}
+
+    assert telegram._otp_from_update_for_waiter(update, "123") is None
+    waiter_path.touch()
+    assert telegram._otp_from_update_for_waiter(update, "123") == "00054252"
 
 
 def test_otp_parser_rejects_text_and_untrusted_chat():

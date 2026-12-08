@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .telegram import (
     TelegramError,
-    _otp_from_update,
+    _otp_from_update_for_waiter,
     _store_otp_for_waiter,
     _telegram_updates,
     load_bot_token,
@@ -385,7 +385,7 @@ def run_supervisor(region_key: str) -> None:
                     message_text = _command_text(update, chat_id)
                     if message_text is None:
                         continue
-                    otp = _otp_from_update(update, chat_id)
+                    otp = _otp_from_update_for_waiter(update, chat_id)
                     if otp:
                         _store_otp_for_waiter(chat_id, otp)
                         continue

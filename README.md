@@ -1,5 +1,11 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.111
+
+Sửa lỗi tra cứu Telegram: mã phiếu dạng 4–8 chữ số không còn bị listener
+nhận nhầm là OTP. OTP số chỉ được chuyển vào luồng đăng nhập khi app đang
+chờ OTP; có thể tiếp tục dùng `/otp <mã>` trong lúc đăng nhập.
+
 ## Phiên bản Miền Bắc 0.9.109
 
 Trước khi giao mỗi lô, app click phiếu đầu tiên và xác nhận OneBSS đã nạp đúng

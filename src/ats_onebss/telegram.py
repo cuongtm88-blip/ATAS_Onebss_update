@@ -192,6 +192,42 @@ def _otp_mailbox_path(chat_id: str) -> "Path":
     )
 
 
+def _otp_waiter_path(chat_id: str) -> "Path":
+    return _otp_mailbox_path(chat_id).with_suffix(".waiting")
+
+
+def _otp_waiter_active(chat_id: str) -> bool:
+    """Return whether the app is currently waiting for an OTP in this chat."""
+    path = _otp_waiter_path(chat_id)
+    try:
+        return time.time() - path.stat().st_mtime <= 180
+    except OSError:
+        return False
+
+
+def _otp_from_update_for_waiter(update: dict, chat_id: str) -> str | None:
+    # Bare numeric ticket IDs can look exactly like OTPs. Only divert a
+    # numeric message while the login flow has explicitly marked an OTP wait.
+    if not _otp_waiter_active(chat_id):
+        return None
+    return _otp_from_update(update, chat_id)
+
+
+@contextmanager
+def _mark_otp_waiting(chat_id: str):
+    path = _otp_waiter_path(chat_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(os.getpid()), encoding="ascii")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def _store_otp_for_waiter(chat_id: str, code: str) -> None:
     """Bridge an OTP received by the menu listener to the login waiter."""
     path = _otp_mailbox_path(chat_id)
@@ -295,6 +331,13 @@ def wait_for_otp(
     timeout_seconds: int = 180,
 ) -> str:
     """Accept only a numeric OTP sent by the configured Telegram chat."""
+    with _mark_otp_waiting(chat_id):
+        return _wait_for_otp_active(token, chat_id, region_name, timeout_seconds)
+
+
+def _wait_for_otp_active(
+    token: str, chat_id: str, region_name: str, timeout_seconds: int,
+) -> str:
     deadline = time.monotonic() + timeout_seconds
     updates = _telegram_updates(token, None, 0)
     offset = max((int(item.get("update_id", -1)) for item in updates), default=-1) + 1

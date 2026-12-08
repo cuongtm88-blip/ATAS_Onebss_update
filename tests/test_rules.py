@@ -852,21 +852,35 @@ def test_hvs_chung_khoan_mega_lt_ticket_uses_hanoi_special_route():
     assert match.rule_name == "Quy tắc Chứng Khoán"
 
 
-def test_vietnam_cable_television_customer_uses_bca_routes_without_project_label():
+@pytest.mark.parametrize("service_group", [
+    "Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp",
+])
+def test_vietnam_cable_television_customer_uses_bca_routes_without_project_label(service_group):
     rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
     ticket = Ticket(
-        "GD-VTV-CAB", "TB-VTV-CAB", "Fiber",
+        "GD-VTV-CAB", "TB-VTV-CAB", service_group,
         customer_name="Tổng Công Ty Truyền Hình Cáp Việt Nam",
         labor_address="Điểm lắp đặt tại Hà Nội",
     )
 
-    match = match_project_rule(rules, ticket, "Fiber")
+    match = match_project_rule(rules, ticket, service_group)
 
     assert match is not None
     assert match.assignee == "Đào Anh Vũ"
     assert match.project_name == ""
     assert match.is_project is False
     assert match.rule_name == "Quy tắc Tổng Công Ty Truyền Hình Cáp Việt Nam"
+
+
+def test_vietnam_cable_television_rule_does_not_apply_outside_requested_service_groups():
+    rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
+    ticket = Ticket(
+        "GD-VTV-CAB", "TB-VTV-CAB", "Voice Brandname",
+        customer_name="Tổng Công Ty Truyền Hình Cáp Việt Nam",
+        labor_address="Điểm lắp đặt tại Hà Nội",
+    )
+
+    assert match_project_rule(rules, ticket, "Voice Brandname") is None
 
 
 @pytest.mark.parametrize("service_group", [

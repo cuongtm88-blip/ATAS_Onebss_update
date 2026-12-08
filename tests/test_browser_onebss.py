@@ -15,12 +15,30 @@ from ats_onebss.browser import (
     _set_grid_row_selection,
     _visible_grid_row_index,
     _installation_type_from_api,
+    _is_employee_assignment_grid,
     _province_from_address,
     _project_details_from_api,
     _row_matches_ticket,
     _ticket_metadata_from_api,
 )
 from ats_onebss.models import ProjectRoute, ProjectRule, ServiceRule, Ticket
+
+
+@pytest.mark.parametrize("headers", [
+    "Đơn vị Tên nhân viên Mã nhân viên Số ĐT Nhiệm vụ Ghi chú Mã ND",
+    "TEN NHAN VIEN | NHIEM VU",
+])
+def test_employee_grid_is_identified_by_stable_headers_not_task_widget(headers):
+    assert _is_employee_assignment_grid(headers)
+
+
+@pytest.mark.parametrize("headers", [
+    "Số TT Mã nhân viên Ngày giao Số ĐT Nhiệm vụ Trạng thái",
+    "Đơn vị Tên nhân viên Mã nhân viên Ghi chú",
+    "",
+])
+def test_non_employee_assignment_grid_is_not_mistaken_for_employee_grid(headers):
+    assert not _is_employee_assignment_grid(headers)
 
 
 def test_dialog_action_click_does_not_depend_on_viewport_coordinates(monkeypatch):
@@ -219,7 +237,19 @@ def test_reassignment_verification_reopens_onebss_and_rejects_stale_owner(monkey
         pass
 
     class Row:
-        pass
+        def locator(self, _selector):
+            return Cell()
+
+    class Cell:
+        @property
+        def first(self):
+            return self
+
+        async def count(self):
+            return 1
+
+        async def click(self):
+            events.append("activate-ticket-row")
 
     class Dialog:
         def locator(self, _selector):
@@ -263,6 +293,8 @@ def test_reassignment_verification_reopens_onebss_and_rejects_stale_owner(monkey
     monkeypatch.setattr(client, "refresh_tickets", AsyncMock())
     monkeypatch.setattr(client, "_main_grid", AsyncMock(return_value=Grid()))
     monkeypatch.setattr(client, "_filter_main_grid_ticket", AsyncMock(return_value=Row()))
+    monkeypatch.setattr(client, "_ticket_row", AsyncMock(return_value=Row()))
+    monkeypatch.setattr(client, "_wait_for_ticket_detail", AsyncMock(return_value=True))
 
     ticket = Ticket("NDH-LD/00485965", "dvk000bk3", "Dịch vụ CNTT")
     with pytest.raises(ReassignmentVerificationError, match="đọc lại OneBSS"):
@@ -273,6 +305,7 @@ def test_reassignment_verification_reopens_onebss_and_rejects_stale_owner(monkey
         )
 
     assert "open-assignment-dialog" in events
+    assert "activate-ticket-row" in events
     assert events.count("close-dialog") >= 2
     client.ensure_assignment_filters.assert_awaited_once_with("Tất cả")
     client.refresh_tickets.assert_awaited_once()

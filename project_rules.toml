@@ -81,6 +81,7 @@ is_project = false
 match_fields = ["customer_name"]
 contains = "Tổng Công Ty Truyền Hình Cáp Việt Nam"
 route_field = "labor_address"
+required_service_groups = ["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp"]
 
 [[projects.routes]]
 assignee = "Vũ Thế Ninh"

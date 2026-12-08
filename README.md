@@ -1,5 +1,15 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.112
+
+Sửa lỗi chọn nhiệm vụ: nhận diện bảng nhân viên theo tiêu đề cột thay vì chờ
+widget nhiệm vụ được dựng; mở/chọn nhiệm vụ bằng thao tác click và chỉ nhấn Esc
+khi menu nhiệm vụ thực sự đang mở. Luồng giao lại click phiếu và xác nhận đã nạp
+đúng chi tiết trước khi thao tác trong popup, đồng thời xác minh sau khi tải lại.
+Bổ sung giới hạn Group DV cho quy tắc Tổng Công Ty Truyền Hình Cáp Việt Nam:
+Fiber, Mega NT, Mega LT, Kênh Thuê Riêng và Internet trực tiếp; định tuyến BCA,
+không gắn nhãn dự án.
+
 ## Phiên bản Miền Bắc 0.9.111
 
 Sửa lỗi tra cứu Telegram: mã phiếu dạng 4–8 chữ số không còn bị listener

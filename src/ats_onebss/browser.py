@@ -815,6 +815,31 @@ async def _close_assignment_dialogs(page: Page, timeout_ms: int = 8_000) -> None
     raise RuntimeError("Không đóng được cửa sổ Giao phiếu nhân viên của lô trước")
 
 
+def _is_employee_assignment_grid(header_text: str) -> bool:
+    """Identify the employee/task grid by its stable column labels.
+
+    The Vue task selector is mounted asynchronously and may be absent while
+    OneBSS has already rendered the employee grid. It is therefore not a safe
+    marker for the grid itself.
+    """
+    header = unaccent(header_text)
+    return "ten nhan vien" in header and "nhiem vu" in header and "so tt" not in header
+
+
+async def _dismiss_task_dropdown_if_open(page: Page) -> None:
+    """Press Escape only while the task selector portal is actually open."""
+    portals = page.locator(".vue-treeselect__portal-target.vue-treeselect--open")
+    for index in range(await portals.count()):
+        portal = portals.nth(index)
+        if await portal.is_visible():
+            await page.keyboard.press("Escape")
+            try:
+                await portal.wait_for(state="hidden", timeout=1_000)
+            except Exception:
+                pass
+            return
+
+
 async def _visible_employee_grid(page: Page, timeout_ms: int) -> tuple[Locator, Locator]:
     """Reacquire the live assignment dialog and its employee grid.
 
@@ -834,9 +859,10 @@ async def _visible_employee_grid(page: Page, timeout_ms: int) -> tuple[Locator, 
                 grid = grids.nth(grid_index)
                 if not await grid.is_visible():
                     continue
-                # The task widget uniquely identifies the employee grid and is
-                # more stable than Syncfusion header text during re-renders.
-                if await grid.locator(".vue-treeselect__input").count():
+                header = unaccent(" ".join(
+                    await grid.locator(".e-gridheader .e-headertext").all_inner_texts()
+                ))
+                if _is_employee_assignment_grid(header):
                     return dialog, grid
         await asyncio.sleep(0.25)
     raise RuntimeError("Không tìm thấy bảng nhân viên đang hiển thị")
@@ -849,14 +875,12 @@ async def _visible_assigned_grid(dialog: Locator, timeout_ms: int) -> Locator:
         grids = dialog.locator(".e-grid")
         for index in range(await grids.count()):
             grid = grids.nth(index)
-            if not await grid.is_visible() or await grid.locator(
-                ".vue-treeselect__input"
-            ).count():
+            if not await grid.is_visible():
                 continue
-            header = normalize(" ".join(
+            header = unaccent(" ".join(
                 await grid.locator(".e-gridheader .e-headertext").all_inner_texts()
             ))
-            if "ngày giao" in header and "nhiệm vụ" in header:
+            if "so tt" in header and "ngay giao" in header and "nhiem vu" in header:
                 return grid
         await asyncio.sleep(0.25)
     raise RuntimeError("Không tìm thấy bảng nhân viên đã giao nhiệm vụ")
@@ -1820,14 +1844,17 @@ class OneBSSClient:
                 if not await _row_has_selected_task(
                     employee_rows, assignee, self.session.config.task
                 ):
-                    await _click_row_with_normalized_text(
-                        employee_rows, assignee, self.session.config.timeout_ms
-                    )
                     row = await _row_with_normalized_text(
                         employee_rows, assignee, self.session.config.timeout_ms
                     )
-                    tree_input = row.locator(".vue-treeselect__input")
-                    await tree_input.click()
+                    task_control = row.locator(".vue-treeselect__control").first
+                    await task_control.wait_for(state="visible", timeout=5_000)
+                    await task_control.click()
+                    row = await _row_with_normalized_text(
+                        employee_rows, assignee, self.session.config.timeout_ms
+                    )
+                    tree_input = row.locator(".vue-treeselect__input").first
+                    await tree_input.wait_for(state="visible", timeout=5_000)
                     portal = self.page.locator(
                         ".vue-treeselect__portal-target.vue-treeselect--open"
                     )
@@ -1837,10 +1864,13 @@ class OneBSSClient:
                         portal.get_by_text(self.session.config.task, exact=True),
                         timeout_ms=8_000,
                     )
-                    await task_label.hover()
-                    await tree_input.press("Enter")
+                    await task_label.click()
                 deadline = asyncio.get_running_loop().time() + 8
                 while asyncio.get_running_loop().time() < deadline:
+                    dialog, employee_grid = await _visible_employee_grid(
+                        self.page, self.session.config.timeout_ms
+                    )
+                    employee_rows = employee_grid.locator(".e-gridcontent tr.e-row")
                     if await _row_has_selected_task(
                         employee_rows, assignee, self.session.config.task
                     ):
@@ -1849,7 +1879,7 @@ class OneBSSClient:
                 raise RuntimeError("Nhiệm vụ chưa xuất hiện trên dòng nhân viên")
             except Exception as error:
                 last_error = error
-                await self.page.keyboard.press("Escape")
+                await _dismiss_task_dropdown_if_open(self.page)
                 await self.page.wait_for_timeout(500)
         raise AssignmentPopupError(
             f"Không chọn được nhiệm vụ cho {assignee} sau 3 lần thử: {last_error}"
@@ -1907,12 +1937,34 @@ class OneBSSClient:
                 grid = await self._main_grid()
                 await _set_grid_row_selection(grid, [])
                 row = await self._filter_main_grid_ticket(ticket)
+                # As in normal batch assignment, clicking the row is required
+                # for OneBSS to load the detail panel and initialize the
+                # assignment form. Checkbox-only selection can open a popup
+                # with stale/missing ticket details.
+                data_cell = row.locator("td.e-rowcell:not(.e-gridchkbox)").first
+                if await data_cell.count():
+                    await data_cell.click()
+                else:
+                    await row.click()
+                if not await self._wait_for_ticket_detail(ticket):
+                    raise AssignmentPopupError(
+                        f"OneBSS chưa nạp chi tiết đúng phiếu {ticket.key}; "
+                        "đã dừng trước khi mở popup giao lại"
+                    )
+                grid = await self._main_grid()
+                await _set_grid_row_selection(grid, [])
+                row = await self._ticket_row(ticket)
                 await _set_grid_row_selection(
                     grid, [await _visible_grid_row_index(row)]
                 )
                 await self.page.wait_for_timeout(750)
                 await self.page.wait_for_function(
-                    "() => !document.querySelector('.overlay-common.show')"
+                    """() => !Array.from(document.querySelectorAll(
+                        '.overlay-common.show'
+                      )).some(element => {
+                        const style = getComputedStyle(element);
+                        return style.display !== 'none' && style.visibility !== 'hidden';
+                      })"""
                 )
                 action = await _visible(
                     self.page.locator(
@@ -2067,6 +2119,16 @@ class OneBSSClient:
             grid = await self._main_grid()
             await _set_grid_row_selection(grid, [])
             row = await self._filter_main_grid_ticket(ticket)
+            data_cell = row.locator("td.e-rowcell:not(.e-gridchkbox)").first
+            if await data_cell.count():
+                await data_cell.click()
+            else:
+                await row.click()
+            if not await self._wait_for_ticket_detail(ticket):
+                raise RuntimeError("OneBSS chưa nạp chi tiết đúng phiếu cần xác minh")
+            grid = await self._main_grid()
+            await _set_grid_row_selection(grid, [])
+            row = await self._ticket_row(ticket)
             await _set_grid_row_selection(grid, [await _visible_grid_row_index(row)])
             await self.page.wait_for_timeout(750)
             await self.page.wait_for_function(
@@ -2246,33 +2308,39 @@ class OneBSSClient:
                     ):
                         last_error = None
                         break
-                    await _click_row_with_normalized_text(
-                        employee_rows, assignee, self.session.config.timeout_ms
-                    )
                     row = await _row_with_normalized_text(
                         employee_rows, assignee, self.session.config.timeout_ms
                     )
-                    tree_input = row.locator(".vue-treeselect__input")
-                    await tree_input.click()
+                    task_control = row.locator(".vue-treeselect__control").first
+                    await task_control.wait_for(state="visible", timeout=5_000)
+                    await task_control.click()
+                    row = await _row_with_normalized_text(
+                        employee_rows, assignee, self.session.config.timeout_ms
+                    )
+                    tree_input = row.locator(".vue-treeselect__input").first
+                    await tree_input.wait_for(state="visible", timeout=5_000)
                     portal = self.page.locator(
                         ".vue-treeselect__portal-target.vue-treeselect--open"
                     )
                     await portal.first.wait_for(state="attached", timeout=5_000)
                     await tree_input.fill(self.session.config.task)
-                    # Typing filters the tree to the exact task. Select it by
-                    # keyboard so Vue receives trusted input events and no
-                    # detached option node is clicked.
+                    # Typing filters the tree to the exact task.
                     task_label = await _visible(
                         portal.get_by_text(self.session.config.task, exact=True),
                         timeout_ms=8_000,
                     )
-                    # Hovering the exact result makes it the highlighted tree
-                    # option; Enter then commits that option without clicking
-                    # a DOM node that Vue is about to replace.
-                    await task_label.hover()
-                    await tree_input.press("Enter")
+                    # Click the visible result. Enter on the transient tree
+                    # input was unreliable in the 0.9.109 video: the menu
+                    # stayed open and the selected-task value never committed.
+                    await task_label.click()
                     deadline = asyncio.get_running_loop().time() + 8
                     while asyncio.get_running_loop().time() < deadline:
+                        dialog, employee_grid = await _visible_employee_grid(
+                            self.page, self.session.config.timeout_ms
+                        )
+                        employee_rows = employee_grid.locator(
+                            ".e-gridcontent tr.e-row"
+                        )
                         if await _row_has_selected_task(
                             employee_rows, assignee, self.session.config.task
                         ):
@@ -2290,7 +2358,7 @@ class OneBSSClient:
                         # OneBSS discards unsaved task state when the row is
                         # rebuilt. Stop rather than silently saving no task.
                         break
-                    await self.page.keyboard.press("Escape")
+                    await _dismiss_task_dropdown_if_open(self.page)
                     await self.page.wait_for_timeout(500)
             if last_error is not None:
                 raise AssignmentPopupError(

@@ -151,6 +151,69 @@ def send_message(
         )
 
 
+def edit_message_text(
+    token: str, chat_id: str, message_id: int, message: str,
+    reply_markup: dict | None = None, timeout: int = 12,
+) -> None:
+    """Edit a bot message used for the unassigned-ticket inline menu."""
+    fields = {
+        "chat_id": str(chat_id).strip(),
+        "message_id": str(int(message_id)),
+        "text": message[:4000],
+        "disable_web_page_preview": "true",
+    }
+    if reply_markup is not None:
+        fields["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+    request = Request(
+        f"https://api.telegram.org/bot{token.strip()}/editMessageText",
+        data=urlencode(fields).encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with _telegram_urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
+        raise TelegramError(
+            "Không cập nhật được menu phiếu chưa giao: "
+            + _safe_error(error, token.strip())
+        ) from None
+    if not payload.get("ok"):
+        description = str(payload.get("description", "Không rõ nguyên nhân"))
+        if "message is not modified" in description.casefold():
+            return
+        raise TelegramError(f"Telegram không cập nhật được menu: {description}")
+
+
+def answer_callback_query(
+    token: str, callback_query_id: str, text: str = "", timeout: int = 12,
+) -> None:
+    """Acknowledge an inline button so Telegram dismisses its loading state."""
+    fields = {
+        "callback_query_id": str(callback_query_id),
+        "text": text[:180],
+    }
+    request = Request(
+        f"https://api.telegram.org/bot{token.strip()}/answerCallbackQuery",
+        data=urlencode(fields).encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with _telegram_urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
+        raise TelegramError(
+            "Không xác nhận được thao tác menu Telegram: "
+            + _safe_error(error, token.strip())
+        ) from None
+    if not payload.get("ok"):
+        raise TelegramError(
+            "Telegram không xác nhận thao tác menu: "
+            + str(payload.get("description", "Không rõ nguyên nhân"))
+        )
+
+
 def set_bot_commands(token: str) -> None:
     """Register the commands shown by Telegram's bot menu."""
     commands = [
@@ -159,6 +222,7 @@ def set_bot_commands(token: str) -> None:
         {"command": "tim", "description": "Tìm phiếu theo mã giao dịch"},
         {"command": "giaolai", "description": "Yêu cầu giao lại phiếu"},
         {"command": "nghiphep", "description": "Thêm lịch nghỉ nhân sự"},
+        {"command": "chuagiao", "description": "Xem phiếu chưa giao và chỉ định người nhận"},
         {"command": "confirm", "description": "Xác nhận giao lại phiếu"},
         {"command": "huy", "description": "Hủy thao tác đang nhập"},
     ]
@@ -260,7 +324,10 @@ def _take_otp_for_waiter(chat_id: str) -> str | None:
 
 
 def _telegram_updates(token: str, offset: int | None, timeout: int) -> list[dict]:
-    query = {"timeout": max(0, min(timeout, 25)), "allowed_updates": '["message"]'}
+    query = {
+        "timeout": max(0, min(timeout, 25)),
+        "allowed_updates": '["message","callback_query"]',
+    }
     if offset is not None:
         query["offset"] = offset
     request = Request(

@@ -56,7 +56,8 @@ def test_set_bot_commands_registers_menu_commands(monkeypatch):
     commands = json.loads(captured["body"])["commands"]
     assert captured["url"].endswith("/botTOKEN/setMyCommands")
     assert {item["command"] for item in commands} >= {
-        "menu", "resume", "tim", "giaolai", "nghiphep", "confirm", "huy"
+        "menu", "resume", "tim", "giaolai", "nghiphep", "chuagiao",
+        "confirm", "huy"
     }
 
 
@@ -116,6 +117,77 @@ def test_menu_handler_starts_lookup_and_reassignment_flows():
     assert not is_resume
     assert states["12345"]["flow"] == "lookup"
     assert "mã giao dịch" in reply
+
+
+def test_unassigned_menu_lists_tickets_and_queues_exact_ticket_override(tmp_path, monkeypatch):
+    database = tmp_path / "north.db"
+    ledger = Ledger(database)
+    ledger.remember_unassigned([
+        Ticket("GD-100", "TB-1", "Fiber", customer_name="Khách A"),
+        Ticket("GD-100", "TB-2", "Mega NT", customer_name="Khách B"),
+    ], {"GD-100|TB-1": "Thiếu quy tắc", "GD-100|TB-2": "Thiếu quy tắc"})
+    config = SimpleNamespace(database=database)
+    monkeypatch.setattr("ats_onebss.config.load_config", lambda _path: config)
+    region = SimpleNamespace(config_path=tmp_path / "config.toml", key="north")
+    data_root = tmp_path / "support"
+    states = {}
+    args = ("123", "north", "TOKEN", data_root, region,
+            ("An", "Bình"), states)
+
+    is_resume, reply = remote._handle_bot_message("🗂 Phiếu chưa giao", *args)
+    assert not is_resume
+    assert "2 phiếu" in reply
+    markup = states["123"].pop("reply_markup")
+    first_ticket_callback = markup["inline_keyboard"][0][0]["callback_data"]
+    second_ticket_callback = markup["inline_keyboard"][1][0]["callback_data"]
+    assert first_ticket_callback.startswith("mbu:t:0:")
+    assert second_ticket_callback.startswith("mbu:t:1:")
+
+    update = {"callback_query": {
+        "id": "cb-1", "data": second_ticket_callback,
+        "message": {"chat": {"id": 123, "type": "private"}, "message_id": 50},
+    }}
+    reply, member_markup, _ack = remote._handle_bot_callback(
+        update, "123", region, ("An", "Bình"), states, data_root
+    )
+    assert "GD-100 / TB-2" in reply
+    assert member_markup["inline_keyboard"][0][0]["callback_data"] == "mbu:m:0"
+
+    update["callback_query"]["data"] = "mbu:m:1"
+    reply, final_markup, _ack = remote._handle_bot_callback(
+        update, "123", region, ("An", "Bình"), states, data_root
+    )
+    assert "đã chỉ định" in reply.casefold()
+    assert final_markup is None
+    assert ledger.manual_overrides() == {"GD-100|TB-2": "Bình"}
+    assert states.get("123") is None
+
+
+def test_unassigned_inline_buttons_reject_other_chat(tmp_path):
+    region = SimpleNamespace(config_path=tmp_path / "config.toml", key="north")
+    update = {"callback_query": {
+        "id": "cb-1", "data": "mbu:t:0",
+        "message": {"chat": {"id": 999, "type": "private"}, "message_id": 50},
+    }}
+    reply, markup, acknowledgement = remote._handle_bot_callback(
+        update, "123", region, ("An",), {}, tmp_path
+    )
+    assert reply is None and markup is None
+    assert "không được phép" in acknowledgement
+
+
+def test_unassigned_list_is_paginated_and_has_ticket_action_buttons():
+    rows = [
+        {"transaction_id": f"GD-{index}", "subscriber_id": f"TB-{index}",
+         "service": "Fiber", "customer_name": "KH", "subscriber_name": "",
+         "reason": "Thiếu quy tắc"}
+        for index in range(12)
+    ]
+    markup = remote._unassigned_page_markup(rows, 1)
+    assert len(markup["inline_keyboard"]) == 6
+    assert markup["inline_keyboard"][0][0]["callback_data"].startswith("mbu:t:5:")
+    assert markup["inline_keyboard"][-1][0]["callback_data"] == "mbu:p:0"
+    assert "trang 2/3" in remote._unassigned_page_text(rows, 1)
 
 
 def test_private_chat_filter_rejects_unauthorized_and_group_messages():

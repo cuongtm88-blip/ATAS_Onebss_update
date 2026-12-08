@@ -1,5 +1,13 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.113
+
+Thêm menu Telegram **Phiếu chưa giao**. Bot hiển thị danh sách theo trang;
+mỗi phiếu có nút mở lựa chọn nhân sự. Khi chọn, app lưu chỉ định riêng theo
+cặp mã giao dịch và mã thuê bao để worker áp dụng ở lượt xử lý kế tiếp. Bot
+kiểm tra phiếu còn ở danh sách chưa giao trước khi lưu, và chỉ cho Chat ID riêng
+đã cấu hình dùng các nút.
+
 ## Phiên bản Miền Bắc 0.9.112
 
 Sửa lỗi chọn nhiệm vụ: nhận diện bảng nhân viên theo tiêu đề cột thay vì chờ

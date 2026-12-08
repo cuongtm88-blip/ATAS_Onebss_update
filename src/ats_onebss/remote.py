@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import subprocess
@@ -10,6 +11,8 @@ from pathlib import Path
 
 from .telegram import (
     TelegramError,
+    answer_callback_query,
+    edit_message_text,
     _otp_from_update_for_waiter,
     _store_otp_for_waiter,
     _telegram_updates,
@@ -23,6 +26,7 @@ MENU_KEYBOARD = {
     "keyboard": [
         [{"text": "🔐 Login"}, {"text": "🔎 Tìm phiếu"}],
         [{"text": "🔁 Giao lại phiếu"}, {"text": "🏖 Thêm nghỉ phép"}],
+        [{"text": "🗂 Phiếu chưa giao"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -47,6 +51,7 @@ def _menu_text() -> str:
         "/tim — tra cứu phiếu theo mã\n"
         "/giaolai — yêu cầu giao lại phiếu\n"
         "/nghiphep — thêm lịch nghỉ\n"
+        "/chuagiao — xem và chỉ định phiếu chưa giao\n"
         "/huy — hủy thao tác đang nhập"
     )
 
@@ -70,6 +75,84 @@ def _lookup_text(rows: list[dict[str, str]]) -> str:
         )
     lines.append("Lưu ý: đây là người nhận gần nhất app đã ghi nhận.")
     return "\n".join(lines)
+
+
+UNASSIGNED_PAGE_SIZE = 5
+
+
+def _ticket_callback_ref(row: dict[str, str]) -> str:
+    identity = f"{row['transaction_id']}|{row['subscriber_id']}".casefold()
+    return hashlib.blake2s(identity.encode("utf-8"), digest_size=4).hexdigest()
+
+
+def _unassigned_page_text(rows: list[dict[str, str]], page: int) -> str:
+    if not rows:
+        return "Hiện không có phiếu chưa giao trong danh sách app."
+    pages = max(1, (len(rows) + UNASSIGNED_PAGE_SIZE - 1) // UNASSIGNED_PAGE_SIZE)
+    page = min(max(0, page), pages - 1)
+    start = page * UNASSIGNED_PAGE_SIZE
+    lines = [f"Phiếu chưa giao ({len(rows)} phiếu) — trang {page + 1}/{pages}:"]
+    for index, row in enumerate(rows[start:start + UNASSIGNED_PAGE_SIZE], start):
+        lines.append(
+            f"\n{index + 1}. {row['transaction_id']} / {row['subscriber_id'] or '—'}"
+            f"\n   {row['service'] or 'Chưa rõ dịch vụ'} — "
+            f"{row['customer_name'] or row['subscriber_name'] or 'Chưa có tên KH/TB'}"
+            f"\n   Lý do: {row['reason'] or 'Chưa khớp quy tắc'}"
+        )
+    lines.append("\nNhấn nút của phiếu để chọn người nhận.")
+    return "\n".join(lines)[:3900]
+
+
+def _unassigned_page_markup(
+    rows: list[dict[str, str]], page: int,
+) -> dict | None:
+    if not rows:
+        return None
+    pages = max(1, (len(rows) + UNASSIGNED_PAGE_SIZE - 1) // UNASSIGNED_PAGE_SIZE)
+    page = min(max(0, page), pages - 1)
+    start = page * UNASSIGNED_PAGE_SIZE
+    keyboard = [
+        [{
+            "text": f"👤 {row['transaction_id']} · {row['subscriber_id'] or '—'}"[:64],
+            "callback_data": f"mbu:t:{index}:{_ticket_callback_ref(row)}",
+        }]
+        for index, row in enumerate(rows[start:start + UNASSIGNED_PAGE_SIZE], start)
+    ]
+    if pages > 1:
+        navigation = []
+        if page > 0:
+            navigation.append({"text": "⬅ Trước", "callback_data": f"mbu:p:{page - 1}"})
+        navigation.append({"text": f"{page + 1}/{pages}", "callback_data": "mbu:noop"})
+        if page + 1 < pages:
+            navigation.append({"text": "Tiếp ➡", "callback_data": f"mbu:p:{page + 1}"})
+        keyboard.append(navigation)
+    return {"inline_keyboard": keyboard}
+
+
+def _member_markup(members: tuple[str, ...]) -> dict:
+    keyboard = []
+    for index in range(0, len(members), 2):
+        keyboard.append([
+            {"text": members[position][:64], "callback_data": f"mbu:m:{position}"}
+            for position in range(index, min(index + 2, len(members)))
+        ])
+    keyboard.append([{"text": "Hủy", "callback_data": "mbu:cancel"}])
+    return {"inline_keyboard": keyboard}
+
+
+def _current_unassigned_row(config_path: Path, transaction_id: str, subscriber_id: str):
+    from .config import load_config
+    from .ledger import Ledger
+
+    config = load_config(config_path)
+    return next(
+        (
+            row for row in Ledger(config.database).unassigned_rows()
+            if row["transaction_id"].casefold() == transaction_id.casefold()
+            and row["subscriber_id"].casefold() == subscriber_id.casefold()
+        ),
+        None,
+    )
 
 
 def _handle_bot_message(
@@ -111,8 +194,17 @@ def _handle_bot_message(
         state.clear()
         state["flow"] = "leave_member"
         return False, "Gửi đúng tên nhân sự muốn thêm lịch nghỉ."
+    if normalized in {"🗂 phiếu chưa giao", "/chuagiao", "/chua_giao"}:
+        state.clear()
+        config = load_config(region.config_path)
+        rows = Ledger(config.database).unassigned_rows()
+        state.update(flow="unassigned_list", rows=rows, page=0)
+        state["reply_markup"] = _unassigned_page_markup(rows, 0)
+        return False, _unassigned_page_text(rows, 0)
 
     flow = state.get("flow")
+    if flow in {"unassigned_list", "unassigned_assignee"}:
+        return False, "Hãy chọn một nút trên danh sách Telegram, hoặc gửi /huy để thoát."
     if flow == "lookup":
         state.clear()
         config = load_config(region.config_path)
@@ -234,6 +326,110 @@ def _handle_bot_message(
             "trong chu kỳ app tiếp theo."
         )
     return False, "Không hiểu nội dung. Gửi /menu để xem các lựa chọn."
+
+
+def _handle_bot_callback(
+    update: dict, chat_id: str, region, members: tuple[str, ...],
+    states: dict[str, dict], data_root: Path,
+) -> tuple[str | None, dict | None, str]:
+    """Handle authorized inline buttons for the unassigned-ticket menu."""
+    callback = update.get("callback_query") or {}
+    message = callback.get("message") or {}
+    chat = message.get("chat") or {}
+    if (
+        str(chat.get("id", "")) != chat_id.strip()
+        or chat.get("type") != "private"
+    ):
+        return None, None, "Chat này không được phép dùng menu ATS OneBSS."
+    data = str(callback.get("data", ""))
+    state = states.get(chat_id, {})
+    if data == "mbu:noop":
+        return None, None, ""
+    if data == "mbu:cancel":
+        states.pop(chat_id, None)
+        return "Đã hủy thao tác chỉ định phiếu.", None, "Đã hủy."
+
+    if data.startswith("mbu:p:"):
+        try:
+            page = int(data.rsplit(":", 1)[1])
+        except ValueError:
+            return "Nút trang không hợp lệ. Hãy mở lại menu Phiếu chưa giao.", None, "Nút hết hạn."
+        if state.get("flow") != "unassigned_list":
+            return "Danh sách đã hết phiên. Hãy mở lại menu Phiếu chưa giao.", None, "Danh sách hết phiên."
+        from .config import load_config
+        from .ledger import Ledger
+
+        rows = Ledger(load_config(region.config_path).database).unassigned_rows()
+        pages = max(1, (len(rows) + UNASSIGNED_PAGE_SIZE - 1) // UNASSIGNED_PAGE_SIZE)
+        page = min(max(page, 0), pages - 1)
+        state.update(rows=rows, page=page)
+        return (
+            _unassigned_page_text(rows, page),
+            _unassigned_page_markup(rows, page),
+            "Đã tải danh sách mới.",
+        )
+
+    if data.startswith("mbu:t:"):
+        try:
+            _, _, raw_index, reference = data.split(":", 3)
+            index = int(raw_index)
+            cached = state.get("rows", [])[index]
+        except (ValueError, IndexError, TypeError):
+            return "Phiếu này không còn trong danh sách. Hãy làm mới menu.", None, "Phiếu không còn trong danh sách."
+        if reference != _ticket_callback_ref(cached):
+            return "Danh sách đã thay đổi; hãy mở lại menu Phiếu chưa giao.", None, "Danh sách đã thay đổi."
+        row = _current_unassigned_row(
+            region.config_path, cached["transaction_id"], cached["subscriber_id"]
+        )
+        if row is None:
+            return "Phiếu đã được xử lý hoặc không còn chưa giao. Hãy mở lại danh sách.", None, "Phiếu đã thay đổi."
+        state.update(flow="unassigned_assignee", selected=row)
+        reply = (
+            f"Chỉ định người nhận cho {row['transaction_id']} / "
+            f"{row['subscriber_id'] or '—'}\n"
+            f"Dịch vụ: {row['service'] or '—'}\n"
+            f"Tên KH/TB: {row['customer_name'] or row['subscriber_name'] or '—'}\n"
+            f"Lý do chưa giao: {row['reason'] or 'Chưa khớp quy tắc'}\n\n"
+            "Chọn người nhận bên dưới. App sẽ áp dụng chỉ định riêng ở lượt xử lý tiếp theo."
+        )
+        return reply, _member_markup(members), "Đã mở danh sách nhân sự."
+
+    if data.startswith("mbu:m:"):
+        if state.get("flow") != "unassigned_assignee":
+            return "Thao tác đã hết phiên. Hãy mở lại menu Phiếu chưa giao.", None, "Thao tác hết phiên."
+        try:
+            index = int(data.rsplit(":", 1)[1])
+            requested = members[index]
+            selected = state["selected"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            return "Không xác định được nhân sự. Hãy mở lại danh sách phiếu.", None, "Nhân sự không hợp lệ."
+        current = _current_unassigned_row(
+            region.config_path, selected["transaction_id"], selected["subscriber_id"]
+        )
+        if current is None:
+            states.pop(chat_id, None)
+            return "Phiếu vừa được xử lý; không lưu chỉ định. Hãy làm mới danh sách.", None, "Phiếu đã thay đổi."
+        from .config import load_config
+        from .ledger import Ledger
+
+        config = load_config(region.config_path)
+        Ledger(config.database).set_manual_override(
+            current["transaction_id"], current["subscriber_id"], requested
+        )
+        states.pop(chat_id, None)
+        worker_active = _active_worker(data_root / f"{region.key}-worker-state.json")
+        if worker_active:
+            status = "App sẽ giao theo chỉ định ở lượt xử lý tiếp theo."
+        else:
+            status = "Chỉ định đã lưu; app sẽ áp dụng khi được mở/chạy tiếp."
+        return (
+            f"✅ Đã chỉ định {current['transaction_id']} / "
+            f"{current['subscriber_id'] or '—'} cho {requested}.\n{status}\n"
+            "OneBSS và Google Sheet chỉ cập nhật sau khi app giao thành công.",
+            None,
+            f"Đã chỉ định cho {requested}.",
+        )
+    return "Nút này không còn hợp lệ. Hãy mở lại menu Phiếu chưa giao.", None, "Nút không hợp lệ."
 
 
 def _pid_running(value: object) -> bool:
@@ -382,6 +578,43 @@ def run_supervisor(region_key: str) -> None:
                         offset = max(offset or 0, int(update.get("update_id", -1)) + 1)
                     except (TypeError, ValueError):
                         continue
+                    if update.get("callback_query"):
+                        callback = update["callback_query"]
+                        callback_id = str(callback.get("id", ""))
+                        try:
+                            reply, markup, acknowledgement = _handle_bot_callback(
+                                update, chat_id, region, members, conversations,
+                                data_root,
+                            )
+                        except Exception as error:
+                            log(
+                                "Lỗi xử lý nút Phiếu chưa giao Telegram: "
+                                f"{type(error).__name__}: {error}"
+                            )
+                            reply, markup, acknowledgement = (
+                                "Không xử lý được nút này. Hãy làm mới danh sách hoặc thử lại.",
+                                None,
+                                "Có lỗi khi xử lý.",
+                            )
+                        try:
+                            if callback_id:
+                                answer_callback_query(
+                                    token, callback_id, acknowledgement
+                                )
+                            source_message = callback.get("message") or {}
+                            source_chat = source_message.get("chat") or {}
+                            message_id = source_message.get("message_id")
+                            if (
+                                reply is not None
+                                and str(source_chat.get("id", "")) == chat_id
+                                and message_id is not None
+                            ):
+                                edit_message_text(
+                                    token, chat_id, int(message_id), reply, markup
+                                )
+                        except TelegramError as error:
+                            log(f"Không gửi được phản hồi nút Telegram: {error}")
+                        continue
                     message_text = _command_text(update, chat_id)
                     if message_text is None:
                         continue
@@ -413,13 +646,20 @@ def run_supervisor(region_key: str) -> None:
                             log("Đã nhận lệnh /resume từ Chat ID được cấu hình.")
                             time.sleep(1)
                     if reply:
+                        pending_markup = conversations.get(chat_id, {}).pop(
+                            "reply_markup", None
+                        )
+                        menu_requested = message_text.casefold() in {
+                            "/start", "/menu", "menu", "📋 menu"
+                        }
                         send_message(
                             token,
                             chat_id,
                             reply,
-                            reply_markup=(MENU_KEYBOARD if message_text.casefold() in {
-                                "/start", "/menu", "menu", "📋 menu"
-                            } else None),
+                            reply_markup=(
+                                pending_markup
+                                or (MENU_KEYBOARD if menu_requested else None)
+                            ),
                         )
                 time.sleep(2)
             except TelegramError as error:

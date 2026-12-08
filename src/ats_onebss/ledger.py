@@ -353,6 +353,34 @@ class Ledger:
         )
         return [dict(zip(keys, row, strict=True)) for row in rows]
 
+    def find_assignments(self, transaction_id: str) -> list[dict[str, str]]:
+        """Find the latest locally recorded assignment for an exact ticket code."""
+        if not self.path.is_file():
+            return []
+        with self.connect() as db:
+            try:
+                rows = db.execute(
+                    """SELECT a.ticket_key, a.transaction_id, a.subscriber_id,
+                              a.service, a.customer_name, a.subscriber_name,
+                              a.assignee, a.created_at
+                       FROM assignments a
+                       WHERE a.onebss_saved = 1
+                         AND UPPER(TRIM(a.transaction_id)) = UPPER(TRIM(?))
+                         AND a.rowid = (
+                             SELECT MAX(b.rowid) FROM assignments b
+                             WHERE b.ticket_key = a.ticket_key AND b.onebss_saved = 1
+                         )
+                       ORDER BY a.created_at DESC""",
+                    (transaction_id.strip(),),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return []
+        keys = (
+            "ledger_key", "transaction_id", "subscriber_id", "service",
+            "customer_name", "subscriber_name", "assignee", "created_at",
+        )
+        return [dict(zip(keys, row, strict=True)) for row in rows]
+
     def set_dispatch_paused(self, paused: bool) -> None:
         with self.connect() as db:
             db.execute(

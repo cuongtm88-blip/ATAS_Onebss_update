@@ -1,5 +1,9 @@
 import ats_onebss.telegram as telegram
 import ats_onebss.remote as remote
+from ats_onebss.ledger import Ledger
+from ats_onebss.models import Assignment, Ticket
+from decimal import Decimal
+from types import SimpleNamespace
 
 
 class FakeResponse:
@@ -33,6 +37,27 @@ def test_send_message_posts_encoded_chat_and_text(monkeypatch):
     assert captured["timeout"] == 12
     if telegram.sys.platform == "darwin":
         assert captured["context"] is not None
+
+
+def test_set_bot_commands_registers_menu_commands(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout, **kwargs):
+        captured["url"] = request.full_url
+        captured["body"] = request.data.decode("utf-8")
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setattr(telegram, "urlopen", fake_urlopen)
+
+    telegram.set_bot_commands("TOKEN")
+
+    import json
+    commands = json.loads(captured["body"])["commands"]
+    assert captured["url"].endswith("/botTOKEN/setMyCommands")
+    assert {item["command"] for item in commands} >= {
+        "menu", "resume", "tim", "giaolai", "nghiphep", "confirm", "huy"
+    }
 
 
 def test_telegram_updates_uses_macos_truststore(monkeypatch):
@@ -73,6 +98,91 @@ def test_resume_command_requires_configured_private_chat():
     assert not remote._resume_command(update, "999")
     update["message"]["chat"]["type"] = "group"
     assert not remote._resume_command(update, "12345")
+
+
+def test_menu_handler_starts_lookup_and_reassignment_flows():
+    states = {}
+    is_resume, reply = remote._handle_bot_message(
+        "/menu", "12345", "north", "TOKEN", __import__("pathlib").Path("/tmp"),
+        None, (), states,
+    )
+    assert not is_resume
+    assert "/tim" in reply and "/giaolai" in reply and "/nghiphep" in reply
+
+    is_resume, reply = remote._handle_bot_message(
+        "🔎 Tìm phiếu", "12345", "north", "TOKEN", __import__("pathlib").Path("/tmp"),
+        None, (), states,
+    )
+    assert not is_resume
+    assert states["12345"]["flow"] == "lookup"
+    assert "mã giao dịch" in reply
+
+
+def test_private_chat_filter_rejects_unauthorized_and_group_messages():
+    message = {"message": {"chat": {"id": 456, "type": "private"}, "text": "/menu"}}
+    assert remote._command_text(message, "123") is None
+    message["message"]["chat"] = {"id": 123, "type": "group"}
+    assert remote._command_text(message, "123") is None
+
+
+def test_telegram_reassignment_requires_confirmation_and_queues_existing_worker(tmp_path, monkeypatch):
+    database = tmp_path / "north.db"
+    ledger = Ledger(database)
+    assignment = ledger.stage(
+        Assignment(
+            Ticket("GD-100", "TB-1", "Fiber", customer_name="Khách A"),
+            ("An",), Decimal("17"), 3,
+        )
+    )
+    ledger.mark(assignment, "onebss_saved")
+    config = SimpleNamespace(database=database)
+    monkeypatch.setattr(
+        "ats_onebss.config.load_config", lambda _path: config
+    )
+    region = SimpleNamespace(config_path=tmp_path / "config.toml")
+    states = {}
+    data_root = tmp_path / "support"
+    args = ("123", "north", "TOKEN", data_root, region, ("An", "Bình"), states)
+
+    start = remote._handle_bot_message("/giaolai", *args)
+    assert not start[0] and "Gửi mã giao dịch" in start[1]
+    ticket = remote._handle_bot_message("GD-100", *args)
+    assert "người nhận An" in ticket[1] and "Gửi tên nhân sự" in ticket[1]
+    reply = remote._handle_bot_message("Bình", *args)[1]
+    assert "Gửi /xacnhan" in reply
+    assert ledger.next_reassignment() is None
+    confirmation = remote._handle_bot_message("/confirm", *args)[1]
+    assert "Đã lưu yêu cầu giao lại" in confirmation
+    command = ledger.next_reassignment()
+    assert command["ledger_key"] == assignment.ledger_key
+    assert command["requested_assignee"] == "Bình"
+
+
+def test_telegram_leave_flow_saves_calendar_entry(tmp_path, monkeypatch):
+    calendar_path = tmp_path / "attendance.json"
+    config = SimpleNamespace(
+        database=tmp_path / "north.db", attendance_calendar_file=calendar_path,
+    )
+    monkeypatch.setattr("ats_onebss.config.load_config", lambda _path: config)
+    region = SimpleNamespace(config_path=tmp_path / "config.toml")
+    states = {}
+    args = ("123", "north", "TOKEN", tmp_path / "support", region,
+            ("Phạm Thị Duyên",), states)
+
+    remote._handle_bot_message("/nghiphep", *args)
+    assert "YYYY-MM-DD" in remote._handle_bot_message("Phạm Thị Duyên", *args)[1]
+    remote._handle_bot_message("2026-12-10 | 2026-12-10", *args)
+    assert "phần trăm" in remote._handle_bot_message("full", *args)[1]
+    reply = remote._handle_bot_message("3", *args)[1]
+
+    assert "trừ 3%/ngày" in reply
+    import json
+    entry = json.loads(calendar_path.read_text(encoding="utf-8"))["leave"][0]
+    assert entry == {
+        "member": "Phạm Thị Duyên", "start_date": "2026-12-10",
+        "end_date": "2026-12-10", "session": "full",
+        "deduction_percent": "3",
+    }
 
 
 def test_notifier_suppresses_immediate_duplicate(monkeypatch):

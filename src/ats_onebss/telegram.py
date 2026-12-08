@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import ssl
@@ -102,20 +103,24 @@ def _telegram_urlopen(request: Request, timeout: int):
     return urlopen(request, timeout=timeout)
 
 
-def send_message(token: str, chat_id: str, message: str, timeout: int = 12) -> None:
+def send_message(
+    token: str, chat_id: str, message: str, timeout: int = 12,
+    reply_markup: dict | None = None,
+) -> None:
     clean_token = token.strip()
     clean_chat_id = chat_id.strip()
     if not clean_token:
         raise TelegramError("Chưa nhập Telegram Bot Token.")
     if not clean_chat_id:
         raise TelegramError("Chưa nhập Telegram Chat ID.")
-    body = urlencode(
-        {
-            "chat_id": clean_chat_id,
-            "text": message[:4000],
-            "disable_web_page_preview": "true",
-        }
-    ).encode("utf-8")
+    fields = {
+        "chat_id": clean_chat_id,
+        "text": message[:4000],
+        "disable_web_page_preview": "true",
+    }
+    if reply_markup is not None:
+        fields["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+    body = urlencode(fields).encode("utf-8")
     request = Request(
         f"https://api.telegram.org/bot{clean_token}/sendMessage",
         data=body,
@@ -144,6 +149,78 @@ def send_message(token: str, chat_id: str, message: str, timeout: int = 12) -> N
             "Telegram không xác nhận gửi tin: "
             + str(payload.get("description", "Không rõ nguyên nhân"))
         )
+
+
+def set_bot_commands(token: str) -> None:
+    """Register the commands shown by Telegram's bot menu."""
+    commands = [
+        {"command": "menu", "description": "Mở menu ATS OneBSS"},
+        {"command": "resume", "description": "Đăng nhập / tiếp tục giao phiếu"},
+        {"command": "tim", "description": "Tìm phiếu theo mã giao dịch"},
+        {"command": "giaolai", "description": "Yêu cầu giao lại phiếu"},
+        {"command": "nghiphep", "description": "Thêm lịch nghỉ nhân sự"},
+        {"command": "confirm", "description": "Xác nhận giao lại phiếu"},
+        {"command": "huy", "description": "Hủy thao tác đang nhập"},
+    ]
+    request = Request(
+        f"https://api.telegram.org/bot{token.strip()}/setMyCommands",
+        data=json.dumps({"commands": commands}, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with _telegram_urlopen(request, timeout=12) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as error:
+        raise TelegramError(
+            "Không cấu hình được menu bot Telegram: "
+            + _safe_error(error, token.strip())
+        ) from None
+    if not payload.get("ok"):
+        raise TelegramError(
+            "Telegram từ chối cấu hình menu bot: "
+            + str(payload.get("description", "Không rõ nguyên nhân"))
+        )
+
+
+def _otp_mailbox_path(chat_id: str) -> "Path":
+    from pathlib import Path
+
+    digest = hashlib.sha256(chat_id.strip().encode("utf-8")).hexdigest()[:16]
+    return (
+        Path.home() / "Library" / "Application Support" / "ATS-OneBSS"
+        / f"telegram-otp-{digest}.json"
+    )
+
+
+def _store_otp_for_waiter(chat_id: str, code: str) -> None:
+    """Bridge an OTP received by the menu listener to the login waiter."""
+    path = _otp_mailbox_path(chat_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps({"code": code, "saved_at": time.time()}), encoding="utf-8"
+    )
+    try:
+        temporary.chmod(0o600)
+    except OSError:
+        pass
+    temporary.replace(path)
+
+
+def _take_otp_for_waiter(chat_id: str) -> str | None:
+    path = _otp_mailbox_path(chat_id)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        path.unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError):
+        return None
+    try:
+        if time.time() - float(payload.get("saved_at", 0)) > 180:
+            return None
+    except (TypeError, ValueError):
+        return None
+    code = str(payload.get("code", ""))
+    return code if re.fullmatch(r"\d{4,8}", code) else None
 
 
 def _telegram_updates(token: str, offset: int | None, timeout: int) -> list[dict]:
@@ -229,6 +306,9 @@ def wait_for_otp(
         "Mã OTP không được ghi vào nhật ký.",
     )
     while time.monotonic() < deadline:
+        buffered_code = _take_otp_for_waiter(chat_id)
+        if buffered_code:
+            return buffered_code
         updates = _telegram_updates(token, offset, min(25, int(deadline - time.monotonic())))
         for update in updates:
             try:

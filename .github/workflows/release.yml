@@ -89,6 +89,30 @@ jobs:
               plan_assignments = find_code(
                   archive.extract("ats_onebss.planner"), "plan_assignments"
               )
+              remote = archive.extract("ats_onebss.remote")
+              telegram_module = archive.extract("ats_onebss.telegram")
+              ledger_module = archive.extract("ats_onebss.ledger")
+              bot_handler = find_code(remote, "_handle_bot_message")
+              supervisor = find_code(remote, "run_supervisor")
+              set_bot_commands = find_code(telegram_module, "set_bot_commands")
+              find_assignments = find_code(ledger_module, "find_assignments")
+              assert bot_handler and all(
+                  contains_constant(bot_handler, name)
+                  for name in (
+                      "lookup", "reassign_ticket", "reassign_confirm", "leave_member",
+                      "leave_dates", "leave_session", "leave_percent",
+                  )
+              )
+              assert supervisor and {
+                  "set_bot_commands", "_handle_bot_message", "_store_otp_for_waiter",
+              } <= set(supervisor.co_names)
+              assert set_bot_commands and any(
+                  isinstance(value, str) and "setMyCommands" in value
+                  for value in set_bot_commands.co_consts
+              )
+              assert find_assignments and "transaction_id" in repr(find_assignments.co_consts)
+              assert plan_assignments and "sheet_service" in plan_assignments.co_names
+              assert plan_assignments and "assignment_cohort_key" in plan_assignments.co_names
               manual_history_bypass = find_code(
                   archive.extract("ats_onebss.planner"),
                   "_manual_assignee_bypasses_cohort_history",
@@ -292,6 +316,8 @@ jobs:
               print("Verified packaged viewport-independent save and SMS actions.")
               print("Verified packaged Syncfusion Grid selection API and rendered checkbox state check.")
               print("Verified packaged calendar sync crash recovery before OneBSS startup and during cycles.")
+              print("Verified packaged canonical-service ticket cohort pinning.")
+              print("Verified packaged Telegram menu, lookup, reassignment and leave workflows.")
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -327,3 +353,5 @@ jobs:
             - Sửa đồng bộ mức trừ ngày công khi Google Sheets trả số thập phân theo dấu phẩy.
             - Tab Phiếu chưa giao hiển thị snapshot phiếu OneBSS, hỗ trợ tạm dừng trước lô tiếp theo và chỉ định thủ công.
             - Thêm tab Phiếu đã giao theo ngày; hỗ trợ giao lại tuần tự trên OneBSS và cập nhật dòng Google Sheet hiện có.
+            - Giữ các phiếu cùng Tên KH, dịch vụ chuẩn ghi Sheet và địa chỉ LĐ vào cùng một người nhận kể cả sau khi khởi động lại app.
+            - Thêm menu Telegram: /resume, tra cứu mã phiếu, yêu cầu giao lại có xác nhận, thêm lịch nghỉ và hủy thao tác. Chỉ Chat ID riêng tư đã cấu hình được phép sử dụng.

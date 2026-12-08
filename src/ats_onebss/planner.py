@@ -268,9 +268,14 @@ def plan_assignments(
             continue
         if seed_rule is not None and uses_percentage_routing(seed_rule):
             continue
+        # Cohorts must use the same canonical service written to the Sheet and
+        # stored in the ledger. A workbook can map an internal OneBSS service
+        # (for example, "Megawan quang FE") to a Sheet service ("Megawan NT").
+        # Mixing those names made a persisted cohort pin invisible after restart.
         key = connection_pair_keys.get(ticket.key) or assignment_cohort_key(
             ticket.customer_name, ticket.labor_address,
-            ticket.service_type or ticket.service,
+            (seed_rule.sheet_service or seed_rule.service)
+            if seed_rule is not None else (ticket.service_type or ticket.service),
         )
         prior = preferred_assignees.get(
             ticket_identity(ticket.transaction_id, ticket.subscriber_id)
@@ -487,7 +492,7 @@ def plan_assignments(
             or voice_mode in {"xu_ly", "giam_sat"}
             or uses_percentage_routing(rule) else assignment_cohort_key(
                 ticket.customer_name, ticket.labor_address,
-                ticket.service_type or ticket.service,
+                rule.sheet_service or rule.service,
             )
         )
         planned_points = rule.points if rule.count_points else Decimal(0)

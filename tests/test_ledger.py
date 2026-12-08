@@ -297,3 +297,27 @@ def test_batch_reassignment_queue_is_ordered_and_avoids_duplicate_pending_comman
 
     assert first["ledger_key"] == "GD1|TB1"
     assert second["ledger_key"] == "GD2|TB2"
+
+
+def test_find_assignments_returns_latest_record_for_exact_transaction(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db")
+    old = ledger.stage(
+        Assignment(
+            Ticket("GD-100", "TB-1", "Fiber", customer_name="KH A"),
+            ("An",), Decimal("17"), 3,
+        )
+    )
+    ledger.mark(old, "onebss_saved")
+    ledger.reassign(old.ledger_key, "An", "Bình")
+    other = ledger.stage(
+        Assignment(
+            Ticket("GD-100", "TB-2", "Fiber", customer_name="KH A"),
+            ("Chi",), Decimal("17"), 3,
+        )
+    )
+    ledger.mark(other, "onebss_saved")
+
+    result = ledger.find_assignments(" gd-100 ")
+
+    assert len(result) == 2
+    assert {row["assignee"] for row in result} == {"Bình", "Chi"}

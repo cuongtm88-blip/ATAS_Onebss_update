@@ -398,6 +398,35 @@ def test_different_addresses_do_not_share_a_cohort_pin():
     assert [item.assignees for item in result] == [("An",), ("Bình",)]
 
 
+def test_cohort_pin_uses_canonical_service_saved_to_sheet_after_restart():
+    rule = ServiceRule(
+        3, "Megawan quang FE", Decimal("17"), "",
+        (Member("An", "Nhóm 1", "Chính"), Member("Bình", "Nhóm 1", "Chính")),
+        sheet_service="Megawan NT",
+    )
+    tickets = [
+        Ticket(
+            "GD1", "TB1", "Megawan quang FE", "Megawan quang FE",
+            customer_name="Công ty A", labor_address="Số 1, Hà Nội",
+        ),
+        Ticket(
+            "GD2", "TB2", "Megawan quang FE", "Megawan quang FE",
+            customer_name="Công ty A", labor_address="Số 1, Hà Nội",
+        ),
+    ]
+    saved_key = assignment_cohort_key(
+        "Công ty A", "Số 1, Hà Nội", "Megawan NT"
+    )
+
+    result = plan_assignments(
+        tickets, [rule], {"An": Decimal("100"), "Bình": Decimal("0")},
+        cohort_assignees={saved_key: "An"},
+    )
+
+    assert [item.assignees for item in result] == [("An",), ("An",)]
+    assert all(item.cohort_key == saved_key for item in result)
+
+
 def test_excluded_project_owner_leaves_ticket_unassigned():
     rule = ServiceRule(
         3, "Fiber", Decimal("17"), "",

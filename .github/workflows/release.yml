@@ -110,8 +110,9 @@ jobs:
               } <= set(supervisor.co_names)
               bot_callback = find_code(remote, "_handle_bot_callback")
               assert bot_callback and {
-                  "unassigned_list", "unassigned_assignee", "set_manual_override",
-              } <= set(bot_callback.co_names)
+                  "unassigned_list", "unassigned_assignee",
+              } <= set(bot_callback.co_consts)
+              assert bot_callback and "set_manual_override" in bot_callback.co_names
               assert set_bot_commands and any(
                   isinstance(value, str) and "setMyCommands" in value
                   for value in set_bot_commands.co_consts

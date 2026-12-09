@@ -304,7 +304,7 @@ class Ledger:
                         ticket.service_type or ticket.service, ticket.subscriber_name,
                         ticket.customer_name, ticket.labor_province,
                         json.dumps(ticket.raw, ensure_ascii=False),
-                        reasons.get(ticket.key, ""), now,
+                        reasons.get(ticket.key) or "Đang chờ đánh giá quy tắc.", now,
                     )
                     for ticket in tickets
                 ],

@@ -246,6 +246,15 @@ def test_dispatch_pause_and_ticket_snapshot_survive_restart(tmp_path):
     assert restarted.dispatch_paused() is False
 
 
+def test_unassigned_ticket_with_empty_reason_gets_visible_status(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db")
+    ticket = Ticket("GD1", "TB1", "Fiber")
+
+    ledger.remember_unassigned([ticket], {ticket.key: ""})
+
+    assert ledger.unassigned_rows()[0]["reason"] == "Đang chờ đánh giá quy tắc."
+
+
 def test_local_reassignment_queue_has_single_ordered_consumer(tmp_path):
     ledger = Ledger(tmp_path / "ledger.db")
     ledger.queue_reassignment("GD1|TB1", "Người A", "Người B")

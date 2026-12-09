@@ -284,18 +284,22 @@ def test_otp_accepts_only_numeric_code_from_configured_chat(monkeypatch, tmp_pat
     messages = []
     waiter_path = tmp_path / "otp.waiting"
     monkeypatch.setattr(telegram, "_otp_waiter_path", lambda _chat: waiter_path)
-    batches = iter([
-        [{"update_id": 10, "message": {"chat": {"id": 123}, "text": "123456"}}],
-        [
-            {"update_id": 11, "message": {"chat": {"id": 456}, "text": "654321"}},
-            {"update_id": 12, "message": {"chat": {"id": 123}, "text": "/otp 908172"}},
-        ],
-    ])
+    mailbox = {"code": None}
+
     def fake_updates(*_args):
+        raise AssertionError("OTP waiter must not race the supervisor getUpdates consumer")
+
+    def fake_take(_chat):
         assert telegram._otp_waiter_active("123")
-        return next(batches)
+        code, mailbox["code"] = mailbox["code"], None
+        return code
+
+    def fake_sleep(_seconds):
+        mailbox["code"] = "908172"
 
     monkeypatch.setattr(telegram, "_telegram_updates", fake_updates)
+    monkeypatch.setattr(telegram, "_take_otp_for_waiter", fake_take)
+    monkeypatch.setattr(telegram.time, "sleep", fake_sleep)
     monkeypatch.setattr(
         telegram, "send_message", lambda _token, _chat, message: messages.append(message)
     )
@@ -324,3 +328,14 @@ def test_otp_parser_rejects_text_and_untrusted_chat():
     update["message"]["text"] = "111111"
     update["message"]["chat"]["type"] = "group"
     assert telegram._otp_from_update(update, "123") is None
+
+
+def test_late_otp_is_ignored_instead_of_replied_to_as_unknown(monkeypatch, tmp_path):
+    waiter_path = tmp_path / "otp.waiting"
+    monkeypatch.setattr(telegram, "_otp_waiter_path", lambda _chat: waiter_path)
+    update = {"message": {"chat": {"id": 123, "type": "private"}, "text": "559218"}}
+
+    assert remote._is_unmatched_otp(update, "123", {})
+    assert not remote._is_unmatched_otp(update, "123", {"123": {"flow": "ticket_lookup"}})
+    waiter_path.touch()
+    assert not remote._is_unmatched_otp(update, "123", {})

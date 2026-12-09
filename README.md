@@ -1,5 +1,15 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.118
+
+- Giữ lại tên khách hàng, tỉnh lắp đặt và các trường đã đọc từ chi tiết OneBSS
+  trong danh sách Phiếu chưa giao qua những lần làm mới; tránh bản ghi snapshot
+  ban đầu ghi đè thông tin đầy đủ bằng ô trống.
+- Phiếu đang chờ đánh giá, đã được đánh giá hoặc bị bỏ qua đều có trạng thái/lý
+  do hiển thị thay vì để trống.
+- Sửa đồng bộ lịch nghỉ khi xóa lịch đã hủy, xử lý OTP Telegram đến trễ, và khởi
+  động lại trình duyệt sau khi OneBSS đóng target trong lúc đăng nhập.
+
 ## Phiên bản Miền Bắc 0.9.117
 
 Khắc phục parser đọc chi tiết form OneBSS ở giao diện tách nhãn và ô nhập

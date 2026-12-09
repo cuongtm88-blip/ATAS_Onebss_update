@@ -13,7 +13,9 @@ from .telegram import (
     TelegramError,
     answer_callback_query,
     edit_message_text,
+    _otp_from_update,
     _otp_from_update_for_waiter,
+    _otp_waiter_active,
     _store_otp_for_waiter,
     _telegram_updates,
     load_bot_token,
@@ -42,6 +44,15 @@ def _command_text(update: dict, allowed_chat_id: str) -> str | None:
     ):
         return None
     return str(message.get("text", "")).strip()
+
+
+def _is_unmatched_otp(update: dict, chat_id: str, conversations: dict) -> bool:
+    """A late OTP must not fall through as a menu command or ticket number."""
+    return bool(
+        not _otp_waiter_active(chat_id)
+        and _otp_from_update(update, chat_id)
+        and not conversations.get(chat_id, {}).get("flow")
+    )
 
 
 def _menu_text() -> str:
@@ -621,6 +632,11 @@ def run_supervisor(region_key: str) -> None:
                     otp = _otp_from_update_for_waiter(update, chat_id)
                     if otp:
                         _store_otp_for_waiter(chat_id, otp)
+                        continue
+                    # Ignore a bare OTP arriving just as login is finishing;
+                    # otherwise it falls through to the menu's generic reply.
+                    # Numeric inputs remain valid inside an active menu flow.
+                    if _is_unmatched_otp(update, chat_id, conversations):
                         continue
                     try:
                         resume_requested, reply = _handle_bot_message(

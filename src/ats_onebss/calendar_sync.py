@@ -51,6 +51,17 @@ def _event_row(operation: str, key: str, record_type: str, payload: dict[str, st
 
 def _cloud_state(rows: Iterable[list[str]]) -> dict[str, tuple[str, dict[str, str]]]:
     state: dict[str, tuple[str, dict[str, str]]] = {}
+
+    def identity(record_type: str, payload: dict[str, str]) -> tuple[str, ...]:
+        # A leave's deduction percentage is an attribute, not its identity.
+        # Sheets can rewrite decimal values according to locale, which changes
+        # the payload hash while the leave being deleted is still the same.
+        fields = (
+            ("member", "start_date", "end_date", "session")
+            if record_type == "leave" else ("date",)
+        )
+        return tuple(str(payload.get(field, "")).strip().casefold() for field in fields)
+
     for row in rows:
         padded = (row + [""] * len(CALENDAR_COLUMNS))[:len(CALENDAR_COLUMNS)]
         values = dict(zip(CALENDAR_COLUMNS, padded, strict=True))
@@ -61,6 +72,18 @@ def _cloud_state(rows: Iterable[list[str]]) -> dict[str, tuple[str, dict[str, st
             continue
         if values["operation"] == "delete":
             state.pop(key, None)
+            deleted_fields = (
+                ("date", "status") if values["record_type"] == "overrides"
+                else ("member", "start_date", "end_date", "session", "deduction_percent")
+            )
+            deleted_payload = {field: values[field] for field in deleted_fields}
+            deleted_identity = identity(values["record_type"], deleted_payload)
+            for existing_key, (existing_type, existing_payload) in list(state.items()):
+                if (
+                    existing_type == values["record_type"]
+                    and identity(existing_type, existing_payload) == deleted_identity
+                ):
+                    state.pop(existing_key, None)
         elif values["operation"] == "put":
             fields = (
                 ("date", "status") if values["record_type"] == "overrides"

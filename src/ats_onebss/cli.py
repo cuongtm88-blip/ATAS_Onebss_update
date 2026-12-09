@@ -674,6 +674,37 @@ def _queue_read_window_size(config: Config, tickets: list[Ticket]) -> int | None
     return size
 
 
+def _merge_ticket_snapshot(
+    tickets: list[Ticket], cached: dict[str, Ticket],
+) -> list[Ticket]:
+    """Keep verified detail fields when OneBSS refreshes its grid snapshot."""
+    fields = (
+        "service_type", "contract_type", "installation_type", "channel_type",
+        "vip_status", "subscriber_name", "customer_name", "notes",
+        "labor_address", "connection_address", "connection_reference",
+        "labor_province",
+    )
+    merged: list[Ticket] = []
+    for ticket in tickets:
+        previous = cached.get(ticket.key)
+        if previous is None:
+            merged.append(ticket)
+            continue
+        values = {
+            field: getattr(ticket, field) or getattr(previous, field)
+            for field in fields
+        }
+        values["raw"] = {
+            **previous.raw,
+            **{
+                key: value for key, value in ticket.raw.items()
+                if str(value).strip()
+            },
+        }
+        merged.append(replace(ticket, **values))
+    return merged
+
+
 def _working_time_block_reason(
     config: Config, calendar: dict, now: datetime
 ) -> str | None:
@@ -717,8 +748,15 @@ async def process_available(
     completed = 0
     snapshot = await onebss.visible_tickets(refresh=False)
     remember_unassigned = getattr(ledger, "remember_unassigned", None)
+    enriched_ticket_cache: dict[str, Ticket] = {}
     if remember_unassigned:
-        remember_unassigned(snapshot)
+        remember_unassigned(
+            snapshot,
+            {
+                ticket.key: "Đang chờ đọc chi tiết và đánh giá quy tắc."
+                for ticket in snapshot
+            },
+        )
     read_size = _queue_read_window_size(config, snapshot or [])
     window_keys: set[str] = set()
     already_read: set[str] = set()
@@ -783,15 +821,33 @@ async def process_available(
             ticket_snapshot=window_tickets,
             visible_snapshot=snapshot,
         )
+        evaluated_tickets = {
+            assignment.ticket.key: assignment.ticket for assignment in assignments
+        }
+        evaluated_tickets.update(
+            {ticket.key: ticket for ticket, _reason in skipped}
+        )
+        enriched_ticket_cache.update(evaluated_tickets)
         if remember_unassigned:
+            queue_snapshot = _merge_ticket_snapshot(
+                snapshot or [], enriched_ticket_cache
+            )
+            reasons = {
+                ticket.key: reason
+                for ticket, reason in [
+                    *skipped_all, *skipped, *detail_failures.values()
+                ]
+            }
+            for ticket in queue_snapshot:
+                if ticket.key not in reasons:
+                    reasons[ticket.key] = (
+                        "Đã đánh giá, đang chờ giao."
+                        if ticket.key in evaluated_tickets
+                        else "Đang chờ đọc chi tiết và đánh giá quy tắc."
+                    )
             remember_unassigned(
-                snapshot if snapshot is not None else await onebss.visible_tickets(refresh=False),
-                {
-                    ticket.key: reason
-                    for ticket, reason in [
-                        *skipped_all, *skipped, *detail_failures.values()
-                    ]
-                },
+                queue_snapshot,
+                reasons,
             )
         # Permit a new occurrence only after the ticket disappeared from a
         # refreshed snapshot. A still-visible row is not assigned repeatedly.
@@ -836,6 +892,7 @@ async def process_available(
                 await onebss.refresh_tickets()
                 if snapshot is not None:
                     snapshot = await onebss.visible_tickets(refresh=False)
+                snapshot = _merge_ticket_snapshot(snapshot, enriched_ticket_cache)
                 # Business rule: every row that is still returned as Chưa giao
                 # is a new actionable occurrence, even if its identifiers were
                 # assigned earlier (for example, a returned ticket).
@@ -930,6 +987,7 @@ async def process_available(
         print("Cập nhật lại danh sách phiếu chưa giao...")
         await onebss.refresh_tickets()
         remaining = await onebss.visible_tickets(refresh=False)
+        remaining = _merge_ticket_snapshot(remaining, enriched_ticket_cache)
         if remember_unassigned:
             remember_unassigned(
                 remaining,
@@ -1047,14 +1105,28 @@ async def authenticate_with_retries(
                 ) from None
             await asyncio.sleep(delays[attempt - 1])
             try:
+                if _is_browser_target_crash(error):
+                    print("Phiên Chromium đã đóng trong lúc đăng nhập; đang tạo lại phiên...")
+                    await onebss.session.restart_context()
+                    onebss.page = None
+                    await onebss.open()
+                    continue
                 page = onebss.page
                 if page and not page.is_closed():
                     await page.goto(
                         onebss.session.config.onebss_url,
                         wait_until="domcontentloaded",
                     )
-            except Exception:
-                await onebss.open()
+                else:
+                    onebss.page = None
+                    await onebss.open()
+            except Exception as recovery_error:
+                print(f"Không dựng lại được phiên OneBSS; sẽ thử lại đăng nhập: {recovery_error}")
+                onebss.page = None
+                try:
+                    await onebss.open()
+                except Exception as reopen_error:
+                    print(f"Chưa mở lại được trang OneBSS: {reopen_error}")
 
 
 async def recover_browser(

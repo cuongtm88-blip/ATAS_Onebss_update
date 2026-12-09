@@ -48,6 +48,20 @@ def test_outside_working_hours_override_bypasses_weekends_and_sessions():
     assert cli._working_time_block_reason(config, calendar, weekend) is None
 
 
+def test_merge_ticket_snapshot_preserves_enriched_fields_and_refreshes_values():
+    enriched = Ticket(
+        "GD1", "TB1", "Fiber", customer_name="Khách hàng đã đọc",
+        labor_province="Hà Nội", raw={"Tên khách hàng": "Khách hàng đã đọc"},
+    )
+    refreshed = Ticket("GD1", "TB1", "Fiber", raw={"Mã GD": "GD1"})
+    merged = cli._merge_ticket_snapshot([refreshed], {enriched.key: enriched})[0]
+
+    assert merged.customer_name == "Khách hàng đã đọc"
+    assert merged.labor_province == "Hà Nội"
+    assert merged.raw["Tên khách hàng"] == "Khách hàng đã đọc"
+    assert merged.raw["Mã GD"] == "GD1"
+
+
 def test_open_clients_recovers_from_calendar_target_crash_before_opening_onebss(
     monkeypatch,
 ):
@@ -866,6 +880,38 @@ def test_automatic_login_stops_after_three_attempts(monkeypatch):
 
     assert len(attempts) == 3
     assert delays == [3, 10]
+
+
+def test_automatic_login_restarts_closed_chromium_before_retry(monkeypatch):
+    events = []
+
+    class FakeSession:
+        config = SimpleNamespace(onebss_url="https://onebss.vnpt.vn")
+
+        async def restart_context(self):
+            events.append("restart-context")
+
+    class FakeOneBSS:
+        session = FakeSession()
+        page = None
+
+        async def login_with_otp(self, *_args):
+            events.append("login")
+            if events.count("login") == 1:
+                raise RuntimeError("Target page, context or browser has been closed")
+
+        async def open(self):
+            events.append("open")
+            self.page = object()
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(cli.asyncio, "sleep", fake_sleep)
+    asyncio.run(cli.authenticate_with_retries(
+        FakeOneBSS(), "operator", "secret", cli.TelegramNotifier()
+    ))
+    assert events == ["login", "restart-context", "open", "login"]
 
 
 def test_login_command_uses_saved_credentials_and_telegram_otp(monkeypatch, capsys):

@@ -405,9 +405,8 @@ def wait_for_otp(
 def _wait_for_otp_active(
     token: str, chat_id: str, region_name: str, timeout_seconds: int,
 ) -> str:
+    """Wait for the supervisor's mailbox; it is the sole getUpdates consumer."""
     deadline = time.monotonic() + timeout_seconds
-    updates = _telegram_updates(token, None, 0)
-    offset = max((int(item.get("update_id", -1)) for item in updates), default=-1) + 1
     send_message(
         token,
         chat_id,
@@ -419,15 +418,7 @@ def _wait_for_otp_active(
         buffered_code = _take_otp_for_waiter(chat_id)
         if buffered_code:
             return buffered_code
-        updates = _telegram_updates(token, offset, min(25, int(deadline - time.monotonic())))
-        for update in updates:
-            try:
-                offset = max(offset, int(update.get("update_id", -1)) + 1)
-            except (TypeError, ValueError):
-                continue
-            code = _otp_from_update(update, chat_id)
-            if code:
-                return code
+        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
     raise TelegramError("Hết thời gian chờ OTP Telegram (3 phút).")
 
 

@@ -127,3 +127,44 @@ def test_calendar_sync_reads_legacy_eleven_column_leave_rows(tmp_path):
         "end_date": "2026-10-29",
         "session": "full",
     }]
+
+
+def test_calendar_sync_delete_removes_leave_when_sheet_decimal_changes_record_key(tmp_path):
+    local = tmp_path / "attendance_calendar.json"
+    baseline = tmp_path / "attendance_calendar.synced.json"
+    stale_leave = {
+        "member": "Phạm Thị Duyên",
+        "start_date": "2026-12-09",
+        "end_date": "2026-12-09",
+        "session": "full",
+        "deduction_percent": "4.347826",
+    }
+    save_calendar(local, {"overrides": [], "leave": [stale_leave]})
+    save_calendar(baseline, {"overrides": [], "leave": [stale_leave]})
+    put = dict.fromkeys(HEADER, "")
+    put.update({
+        "event_id": "put-event", "operation": "put", "record_type": "leave",
+        "record_key": "old-key", "member": "Phạm Thị Duyên",
+        "start_date": "2026-12-09", "end_date": "2026-12-09",
+        "session": "full", "deduction_percent": "4.347826087",
+    })
+    delete = dict.fromkeys(HEADER, "")
+    delete.update({
+        "event_id": "delete-event", "operation": "delete", "record_type": "leave",
+        # The key differs because Sheets normalized the decimal representation.
+        "record_key": "different-key", "member": "Phạm Thị Duyên",
+        "start_date": "2026-12-09", "end_date": "2026-12-09",
+        "session": "full", "deduction_percent": "4,347826087",
+    })
+
+    async def append(_rows):
+        raise AssertionError("The already-synced deletion should not create a new event")
+
+    merged = asyncio.run(sync_calendar(
+        local, baseline,
+        [[row[column] for column in HEADER] for row in (put, delete)],
+        append,
+    ))
+    assert merged["leave"] == []
+    assert load_calendar(local)["leave"] == []
+    assert load_calendar(baseline)["leave"] == []

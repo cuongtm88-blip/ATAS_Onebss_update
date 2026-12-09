@@ -253,6 +253,16 @@ jobs:
               assert event_writer and "," in event_writer.co_consts
               assert find_code(cli, "sync_attendance_calendar")
               process_available = find_code(cli, "process_available")
+              merge_ticket_snapshot = find_code(cli, "_merge_ticket_snapshot")
+              ledger_remember_unassigned = find_code(ledger_module, "remember_unassigned")
+              assert merge_ticket_snapshot and any(
+                  isinstance(value, tuple)
+                  and {"customer_name", "labor_province", "subscriber_name", "labor_address"} <= set(value)
+                  for value in merge_ticket_snapshot.co_consts
+              )
+              assert process_available and "enriched_ticket_cache" in process_available.co_varnames
+              assert process_available and "_merge_ticket_snapshot" in process_available.co_names
+              assert ledger_remember_unassigned and "Đang chờ đánh giá quy tắc." in ledger_remember_unassigned.co_consts
               detail_error = find_code(browser, "TicketDetailNotLoadedError")
               discard_uncommitted = find_code(ledger_module, "discard_uncommitted")
               assert detail_error is not None
@@ -415,3 +425,5 @@ jobs:
             - Thêm tab Phiếu đã giao theo ngày; hỗ trợ giao lại tuần tự trên OneBSS và cập nhật dòng Google Sheet hiện có.
             - Giữ các phiếu cùng Tên KH, dịch vụ chuẩn ghi Sheet và địa chỉ LĐ vào cùng một người nhận kể cả sau khi khởi động lại app.
             - Thêm menu Telegram: /resume, tra cứu mã phiếu, yêu cầu giao lại có xác nhận, thêm lịch nghỉ và hủy thao tác. Chỉ Chat ID riêng tư đã cấu hình được phép sử dụng.
+            - Phiếu chưa giao giữ lại Tên KH, Tỉnh LĐ và thông tin chi tiết OneBSS qua các lần làm mới; mọi phiếu chờ đều có trạng thái/lý do thay vì để trống.
+            - Sửa đồng bộ lịch nghỉ sau khi hủy, OTP Telegram đến trễ và phục hồi trình duyệt khi target OneBSS đóng lúc đăng nhập.

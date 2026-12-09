@@ -1,5 +1,14 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.116
+
+Sửa triệt để việc đọc Tên KH/Tên khách hàng trên form OneBSS: bản 0.9.115 chỉ
+bổ sung tên nhãn mới nhưng vẫn phụ thuộc cấu trúc `.info-row .key input` cũ.
+Bản này nhận diện nhãn chính xác trên cấu trúc form mới/cũ và đọc được giá trị
+từ input, textarea, select, vùng nội dung hoặc trường liên kết bằng `for`.
+Điều này cũng khôi phục xác minh Mã GD bán/Tên TB trước khi dùng chi tiết để
+phân loại dự án, tránh để phiếu dự án bị phân nhầm do không lấy được dữ liệu.
+
 ## Phiên bản Miền Bắc 0.9.115
 
 - Thử kích hoạt lại đúng dòng phiếu một lần nếu OneBSS chưa cập nhật chi tiết.

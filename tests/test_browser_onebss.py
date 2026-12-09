@@ -605,6 +605,32 @@ def test_detail_value_accepts_renamed_customer_label():
     assert asyncio.run(client._detail_value("Tên KH")) == "Ngân Hàng Tmcp Lộc Phát Việt Nam"
 
 
+def test_detail_value_falls_back_when_onebss_detail_markup_changes():
+    class Rows:
+        async def count(self):
+            return 0
+
+    class Root:
+        async def evaluate(self, script, expected_labels):
+            assert "querySelectorAll('*')" in script
+            assert "textarea" in script
+            assert "caption.htmlFor" in script
+            assert expected_labels == ["tên kh", "tên khách hàng"]
+            return "Cục Tin Học Và Thống Kê Tài Chính"
+
+    class Page:
+        def locator(self, selector):
+            if selector == "#frmGiaoViecVIP .info-row":
+                return Rows()
+            assert selector == "#frmGiaoViecVIP"
+            return Root()
+
+    client = OneBSSClient(SimpleNamespace())
+    client.page = Page()
+
+    assert asyncio.run(client._detail_value("Tên KH")) == "Cục Tin Học Và Thống Kê Tài Chính"
+
+
 def test_verified_subscriber_name_fills_blank_customer_name_for_project_check():
     class Cells:
         async def evaluate_all(self, _script):

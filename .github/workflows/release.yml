@@ -182,6 +182,13 @@ jobs:
               assert customer_detail and {
                   "tên kh", "tên khách hàng",
               } <= set(customer_detail.co_consts)
+              assert customer_detail and any(
+                  isinstance(value, str)
+                  and "querySelectorAll('*')" in value
+                  and "caption.htmlFor" in value
+                  and "contenteditable" in value
+                  for value in customer_detail.co_consts
+              )
               detail_enrichment = find_code(browser, "enrich_ticket_details")
               assert detail_enrichment and {
                   "_detail_value", "customer_name", "subscriber_name",

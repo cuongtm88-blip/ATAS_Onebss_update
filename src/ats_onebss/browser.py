@@ -1488,7 +1488,13 @@ class OneBSSClient:
         raise RuntimeError(f"Không còn thấy phiếu {ticket.key} trên trang")
 
     async def _detail_value(self, label: str) -> str:
-        """Read an exact field from OneBSS's selected-ticket detail form."""
+        """Read an exact field from OneBSS's selected-ticket detail form.
+
+        OneBSS has changed the markup of the detail form independently from
+        its visible field captions. Keep the old fast path, then locate the
+        caption and its associated control structurally instead of assuming
+        every field is an ``.info-row .key input``.
+        """
         assert self.page
         aliases = {
             "tên kh": {"tên kh", "tên khách hàng"},
@@ -1505,6 +1511,81 @@ class OneBSSClient:
             field = row.locator("input")
             if await field.count():
                 return (await field.first.input_value()).strip()
+
+        # Current OneBSS markup may use labels/form groups without the legacy
+        # .info-row/.key classes. Match the full caption (not a substring) and
+        # read only a control associated with that caption. This also supports
+        # textarea/select and non-input read-only fields.
+        try:
+            value = await self.page.locator("#frmGiaoViecVIP").evaluate(
+                """(root, expectedLabels) => {
+                    const clean = value => (value || '').normalize('NFC')
+                        .replace(/\\s+/g, ' ').trim().toLocaleLowerCase('vi-VN')
+                        .replace(/[：:]$/, '').replace(/\\s*\\(\\*\\)$/, '').trim();
+                    const expected = new Set(expectedLabels.map(clean));
+                    const controls = 'input, textarea, select, [contenteditable="true"]';
+                    const visible = element => {
+                        const style = getComputedStyle(element);
+                        return style.display !== 'none' && style.visibility !== 'hidden'
+                            && element.getClientRects().length > 0;
+                    };
+                    const read = element => {
+                        if (element.matches('select'))
+                            return element.selectedOptions[0]?.textContent?.trim() || element.value || '';
+                        if (element.matches('[contenteditable="true"]'))
+                            return element.innerText?.trim() || '';
+                        return (element.value ?? element.innerText ?? element.textContent ?? '').trim();
+                    };
+                    const candidates = Array.from(root.querySelectorAll('*')).filter(
+                        element => visible(element) && !element.querySelector(controls) && expected.has(clean(
+                        element.getAttribute('aria-label') || element.innerText || element.textContent
+                    ))).sort((left, right) => {
+                        const depth = element => {
+                            let count = 0;
+                            for (let node = element; node; node = node.parentElement) count++;
+                            return count;
+                        };
+                        return depth(right) - depth(left);
+                    });
+                    for (const caption of candidates) {
+                        if (caption.htmlFor) {
+                            const linked = root.ownerDocument.getElementById(caption.htmlFor);
+                            if (linked && root.contains(linked) && visible(linked)) return read(linked);
+                        }
+                        let branch = caption;
+                        for (let depth = 0; branch && depth < 4; depth++, branch = branch.parentElement) {
+                            // Prefer a control in the next sibling or in the
+                            // same small field wrapper. Avoid selecting from a
+                            // wide row that contains several labeled fields.
+                            const siblings = [];
+                            for (let node = caption.nextElementSibling; node; node = node.nextElementSibling)
+                                siblings.push(node);
+                            if (branch !== caption && branch.children.length <= 4)
+                                siblings.push(...Array.from(branch.children).filter(node => node !== caption && !caption.contains(node)));
+                            const adjacent = siblings.flatMap(node => [
+                                ...(node.matches?.(controls) ? [node] : []),
+                                ...Array.from(node.querySelectorAll?.(controls) || [])
+                            ]).filter(visible);
+                            if (adjacent.length === 1) return read(adjacent[0]);
+                            const local = Array.from(branch.querySelectorAll(controls)).filter(visible);
+                            if (local.length === 1) return read(local[0]);
+                        }
+                        const next = caption.nextElementSibling;
+                        if (next && !next.matches(controls)) {
+                            const text = next.innerText?.trim() || next.textContent?.trim() || '';
+                            if (text) return text;
+                        }
+                    }
+                    return '';
+                }""",
+                sorted(accepted_labels),
+            )
+            if value:
+                return str(value).strip()
+        except Exception:
+            # A missing/temporarily rebuilding detail form is handled by the
+            # caller's verification and retry path.
+            pass
         return ""
 
     async def _wait_for_ticket_detail(self, ticket: Ticket) -> bool:

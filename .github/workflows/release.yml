@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   build-macos:
-    runs-on: macos-14
+    # macos-14 ARM runners were retired by GitHub in November 2026.
+    # macos-15 is the supported Apple Silicon runner for this arm64 package.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

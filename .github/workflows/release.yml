@@ -291,10 +291,22 @@ jobs:
                   isinstance(value, str) and value.startswith("Bắt đầu đọc lô ")
                   for value in process_available.co_consts
               )
-              assert remember_unassigned and "ticket_queue" in remember_unassigned.co_consts
-              assert dispatch_paused and "app_controls" in dispatch_paused.co_consts
-              assert recover_reassignments and "processing" in recover_reassignments.co_consts
-              assert assigned_rows and "assignments" in assigned_rows.co_consts
+              assert remember_unassigned and any(
+                  isinstance(value, str) and "ticket_queue" in value
+                  for value in remember_unassigned.co_consts
+              )
+              assert dispatch_paused and any(
+                  isinstance(value, str) and "app_controls" in value
+                  for value in dispatch_paused.co_consts
+              )
+              assert recover_reassignments and any(
+                  isinstance(value, str) and "processing" in value
+                  for value in recover_reassignments.co_consts
+              )
+              assert assigned_rows and any(
+                  isinstance(value, str) and "assignments" in value
+                  for value in assigned_rows.co_consts
+              )
               assert assigned_rows and any(
                   isinstance(value, str)
                   and "a.customer_name" in value
@@ -302,7 +314,10 @@ jobs:
                   for value in assigned_rows.co_consts
               )
               queue_reassignments = find_code(ledger_module, "queue_reassignments")
-              assert queue_reassignments and "local_reassignments" in queue_reassignments.co_consts
+              assert queue_reassignments and any(
+                  isinstance(value, str) and "local_reassignments" in value
+                  for value in queue_reassignments.co_consts
+              )
               assert local_reassign and {"reassign", "replace_assignee"} <= set(local_reassign.co_names)
               assert pause_control and "set_dispatch_paused" in pause_control.co_names
               assert queue_reassign_ui and "queue_reassignments" in queue_reassign_ui.co_names

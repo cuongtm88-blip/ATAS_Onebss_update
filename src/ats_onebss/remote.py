@@ -29,6 +29,8 @@ MENU_KEYBOARD = {
         [{"text": "🔐 Login"}, {"text": "🔎 Tìm phiếu"}],
         [{"text": "🔁 Giao lại phiếu"}, {"text": "🏖 Thêm nghỉ phép"}],
         [{"text": "🗂 Phiếu chưa giao"}],
+        [{"text": "▶️ Bắt đầu tự động"}, {"text": "⏸ Dừng tự động"}],
+        [{"text": "⬆️ Cập nhật phiên bản"}],
     ],
     "resize_keyboard": True,
     "is_persistent": True,
@@ -63,6 +65,9 @@ def _menu_text() -> str:
         "/giaolai — yêu cầu giao lại phiếu\n"
         "/nghiphep — thêm lịch nghỉ\n"
         "/chuagiao — xem và chỉ định phiếu chưa giao\n"
+        "/chay — bắt đầu hoặc tiếp tục giao phiếu\n"
+        "/dung — tạm dừng giao phiếu an toàn\n"
+        "/capnhat — kiểm tra và cài bản mới khi app đang dừng\n"
         "/huy — hủy thao tác đang nhập"
     )
 
@@ -72,20 +77,75 @@ def _matching_member(value: str, members: tuple[str, ...]) -> str | None:
     return next((name for name in members if name.casefold() == key), None)
 
 
-def _lookup_text(rows: list[dict[str, str]]) -> str:
+LOOKUP_PAGE_SIZE = 5
+
+
+def _lookup_text(rows: list[dict[str, str]], page: int = 0) -> str:
     if not rows:
-        return "Không tìm thấy mã phiếu trong sổ giao cục bộ của app."
-    lines = ["Kết quả trong sổ giao gần nhất của ATS OneBSS:"]
-    for row in rows[:10]:
+        return "Không tìm thấy mã phiếu trong sổ cục bộ của app hoặc danh sách phiếu chưa giao hiện tại."
+    pages = max(1, (len(rows) + LOOKUP_PAGE_SIZE - 1) // LOOKUP_PAGE_SIZE)
+    page = min(max(0, page), pages - 1)
+    start = page * LOOKUP_PAGE_SIZE
+    lines = [f"Kết quả trong sổ app ({len(rows)} phiếu) — trang {page + 1}/{pages}:"]
+    for row in rows[start:start + LOOKUP_PAGE_SIZE]:
         lines.append(
             f"• Mã phiếu: {row['transaction_id']}\n"
             f"  Mã thuê bao: {row['subscriber_id'] or '—'}\n"
             f"  Tên KH/TB: {row['customer_name'] or row['subscriber_name'] or '—'}\n"
             f"  Dịch vụ: {row['service'] or '—'}\n"
-            f"  Người nhận gần nhất: {row['assignee'] or '—'}"
+            f"  Người nhận gần nhất: {row['assignee'] or '—'}\n"
+            f"  Trạng thái: {row.get('ticket_status', 'Đã giao')}"
         )
-    lines.append("Lưu ý: đây là người nhận gần nhất app đã ghi nhận.")
+    lines.append("Chọn nút của phiếu để giao lại hoặc chỉ định người nhận.")
     return "\n".join(lines)
+
+
+def _find_all_ticket_rows(ledger, transaction_id: str) -> list[dict[str, str]]:
+    """Merge current unassigned queue with the latest locally confirmed assignments."""
+    code = transaction_id.strip().casefold()
+    if not code:
+        return []
+    merged: dict[tuple[str, str], dict[str, str]] = {}
+    for row in ledger.find_assignments(transaction_id):
+        key = (row["transaction_id"].casefold(), row["subscriber_id"].casefold())
+        merged[key] = {**row, "ticket_status": "Đã giao"}
+    for row in ledger.unassigned_rows():
+        if row["transaction_id"].casefold() != code:
+            continue
+        key = (row["transaction_id"].casefold(), row["subscriber_id"].casefold())
+        merged[key] = {
+            **row,
+            "ledger_key": "",
+            "assignee": "",
+            "ticket_status": "Chưa giao",
+        }
+    return list(merged.values())
+
+
+def _lookup_markup(rows: list[dict[str, str]], page: int = 0) -> dict | None:
+    if not rows:
+        return None
+    pages = max(1, (len(rows) + LOOKUP_PAGE_SIZE - 1) // LOOKUP_PAGE_SIZE)
+    page = min(max(0, page), pages - 1)
+    start = page * LOOKUP_PAGE_SIZE
+    keyboard = []
+    for index, row in enumerate(rows[start:start + LOOKUP_PAGE_SIZE], start):
+        mode = "r" if row.get("ticket_status") == "Đã giao" else "a"
+        callback = f"mbs:{mode}:{index}:{_ticket_callback_ref(row)}"
+        verb = "Giao lại" if mode == "r" else "Chỉ định"
+        keyboard.append([{
+            "text": f"{verb}: {row['transaction_id']} · {row['subscriber_id'] or '—'}"[:64],
+            "callback_data": callback,
+        }])
+    if pages > 1:
+        navigation = []
+        if page > 0:
+            navigation.append({"text": "⬅ Trước", "callback_data": f"mbs:p:{page - 1}"})
+        navigation.append({"text": f"{page + 1}/{pages}", "callback_data": "mbs:noop"})
+        if page + 1 < pages:
+            navigation.append({"text": "Tiếp ➡", "callback_data": f"mbs:p:{page + 1}"})
+        keyboard.append(navigation)
+    return {"inline_keyboard": keyboard} if keyboard else None
 
 
 UNASSIGNED_PAGE_SIZE = 5
@@ -140,14 +200,14 @@ def _unassigned_page_markup(
     return {"inline_keyboard": keyboard}
 
 
-def _member_markup(members: tuple[str, ...]) -> dict:
+def _member_markup(members: tuple[str, ...], prefix: str = "mbu") -> dict:
     keyboard = []
     for index in range(0, len(members), 2):
         keyboard.append([
-            {"text": members[position][:64], "callback_data": f"mbu:m:{position}"}
+            {"text": members[position][:64], "callback_data": f"{prefix}:m:{position}"}
             for position in range(index, min(index + 2, len(members)))
         ])
-    keyboard.append([{"text": "Hủy", "callback_data": "mbu:cancel"}])
+    keyboard.append([{"text": "Hủy", "callback_data": f"{prefix}:cancel"}])
     return {"inline_keyboard": keyboard}
 
 
@@ -193,6 +253,42 @@ def _handle_bot_message(
     if normalized in {"🔐 login", "/resume"}:
         state.clear()
         return True, None
+    if normalized in {"▶️ bắt đầu tự động", "/chay", "/batdau"}:
+        from .config import load_config
+        from .ledger import Ledger
+
+        Ledger(load_config(region.config_path).database).set_dispatch_paused(False)
+        state.clear()
+        return True, None
+    if normalized in {"⏸ dừng tự động", "/dung", "/pause"}:
+        from .config import load_config
+        from .ledger import Ledger
+
+        Ledger(load_config(region.config_path).database).set_dispatch_paused(True)
+        state.clear()
+        return False, (
+            "Đã yêu cầu tạm dừng giao tự động. App sẽ dừng an toàn trước lô kế tiếp; "
+            "phiếu đang xử lý hiện tại có thể hoàn tất trước."
+        )
+    if normalized in {"⬆️ cập nhật phiên bản", "/capnhat", "/update"}:
+        if _active_worker(data_root / f"{region_key}-worker-state.json"):
+            return False, "App đang giao phiếu. Hãy gửi /dung, chờ dừng hẳn rồi yêu cầu cập nhật lại."
+        if not region.update_repository:
+            return False, "Miền này chưa cấu hình kho cập nhật GitHub."
+        request_id = hashlib.blake2s(
+            f"{region_key}:{time.time_ns()}".encode(), digest_size=8
+        ).hexdigest()
+        request_path = data_root / f"remote-command-{region_key}.json"
+        if request_path.exists():
+            return False, "Đang có một lệnh Telegram chờ app xử lý; vui lòng chờ rồi thử lại."
+        payload = {"action": "update", "region": region_key, "request_id": request_id}
+        temporary = request_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        temporary.replace(request_path)
+        if not _gui_running(data_root):
+            _launch_app(region_key, remote_control=True)
+        state.clear()
+        return False, "Đã gửi yêu cầu kiểm tra/cập nhật. App chỉ cài gói sau khi xác minh SHA-256; chờ bot báo kết quả."
     if normalized in {"🔎 tìm phiếu", "/tim"}:
         state.clear()
         state["flow"] = "lookup"
@@ -219,7 +315,10 @@ def _handle_bot_message(
     if flow == "lookup":
         state.clear()
         config = load_config(region.config_path)
-        return False, _lookup_text(Ledger(config.database).find_assignments(text))
+        rows = _find_all_ticket_rows(Ledger(config.database), text)
+        state.update(flow="lookup_results", rows=rows, page=0)
+        state["reply_markup"] = _lookup_markup(rows, 0)
+        return False, _lookup_text(rows, 0)
     if flow == "reassign_ticket":
         config = load_config(region.config_path)
         rows = Ledger(config.database).find_assignments(text)
@@ -343,7 +442,7 @@ def _handle_bot_callback(
     update: dict, chat_id: str, region, members: tuple[str, ...],
     states: dict[str, dict], data_root: Path,
 ) -> tuple[str | None, dict | None, str]:
-    """Handle authorized inline buttons for the unassigned-ticket menu."""
+    """Handle authorized inline buttons for ticket lookup and assignment menus."""
     callback = update.get("callback_query") or {}
     message = callback.get("message") or {}
     chat = message.get("chat") or {}
@@ -354,6 +453,98 @@ def _handle_bot_callback(
         return None, None, "Chat này không được phép dùng menu ATS OneBSS."
     data = str(callback.get("data", ""))
     state = states.get(chat_id, {})
+    if data == "mbs:noop":
+        return None, None, ""
+    if data.startswith("mbs:p:"):
+        try:
+            page = int(data.rsplit(":", 1)[1])
+        except ValueError:
+            return "Nút trang không hợp lệ. Hãy tìm lại phiếu.", None, "Nút hết hạn."
+        if state.get("flow") != "lookup_results":
+            return "Kết quả tra cứu đã hết phiên. Hãy tìm lại phiếu.", None, "Kết quả hết phiên."
+        rows = state.get("rows", [])
+        pages = max(1, (len(rows) + LOOKUP_PAGE_SIZE - 1) // LOOKUP_PAGE_SIZE)
+        page = min(max(page, 0), pages - 1)
+        state["page"] = page
+        return _lookup_text(rows, page), _lookup_markup(rows, page), f"Trang {page + 1}/{pages}."
+    if data == "mbs:cancel":
+        states.pop(chat_id, None)
+        return "Đã hủy thao tác với phiếu.", None, "Đã hủy."
+    if data.startswith("mbs:r:") or data.startswith("mbs:a:"):
+        try:
+            _, mode, raw_index, reference = data.split(":", 3)
+            index = int(raw_index)
+            cached = state.get("rows", [])[index]
+        except (ValueError, IndexError, TypeError):
+            return "Kết quả tra cứu đã hết phiên. Hãy tìm lại phiếu.", None, "Kết quả hết phiên."
+        if state.get("flow") != "lookup_results" or reference != _ticket_callback_ref(cached):
+            return "Kết quả tra cứu đã thay đổi. Hãy tìm lại phiếu.", None, "Kết quả đã thay đổi."
+        from .config import load_config
+        from .ledger import Ledger
+
+        ledger = Ledger(load_config(region.config_path).database)
+        current = next(
+            (row for row in _find_all_ticket_rows(ledger, cached["transaction_id"])
+             if row["subscriber_id"].casefold() == cached["subscriber_id"].casefold()),
+            None,
+        )
+        expected_status = "Đã giao" if mode == "r" else "Chưa giao"
+        if current is None or current.get("ticket_status") != expected_status:
+            return "Trạng thái phiếu vừa thay đổi. Hãy tra cứu lại trước khi thao tác.", None, "Trạng thái đã thay đổi."
+        state.update(
+            flow="lookup_assignee", selected=current,
+            selected_mode=mode,
+        )
+        verb = "giao lại" if mode == "r" else "chỉ định người nhận"
+        reply = (
+            f"Chọn người nhận để {verb} phiếu {current['transaction_id']} / "
+            f"{current['subscriber_id'] or '—'}\n"
+            f"Trạng thái: {expected_status}\n"
+            f"Người nhận hiện tại: {current['assignee'] or 'Chưa giao'}\n"
+            "Lệnh sẽ được đưa vào hàng đợi; bot chỉ báo hoàn tất sau khi app xác minh OneBSS và Google Sheet."
+        )
+        return reply, _member_markup(members, prefix="mbs"), "Đã mở danh sách người nhận."
+    if data.startswith("mbs:m:"):
+        if state.get("flow") != "lookup_assignee":
+            return "Thao tác tra cứu đã hết phiên. Hãy tìm lại phiếu.", None, "Thao tác hết phiên."
+        try:
+            index = int(data.rsplit(":", 1)[1])
+            requested = members[index]
+            row = state["selected"]
+            mode = state["selected_mode"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            return "Không xác định được người nhận. Hãy mở lại kết quả tra cứu.", None, "Người nhận không hợp lệ."
+        from .config import load_config
+        config = load_config(region.config_path)
+        from .ledger import Ledger
+
+        ledger = Ledger(config.database)
+        if mode == "r":
+            if requested.casefold() == row["assignee"].casefold():
+                states.pop(chat_id, None)
+                return "Phiếu đã giao cho nhân sự này rồi; không tạo yêu cầu giao lại.", None, "Người nhận không đổi."
+            queued = ledger.queue_reassignments([(row["ledger_key"], row["assignee"])], requested)
+            if not queued:
+                return "Yêu cầu giao lại phiếu này đã có trong hàng đợi.", None, "Đã có trong hàng đợi."
+            states.pop(chat_id, None)
+            return (
+                f"Đã đưa yêu cầu giao lại {row['transaction_id']} / {row['subscriber_id'] or '—'} "
+                f"từ {row['assignee']} cho {requested} vào hàng đợi. Kết quả sẽ được báo sau khi xác minh OneBSS và Google Sheet.",
+                None,
+                f"Đã xếp hàng cho {requested}.",
+            )
+        current = _current_unassigned_row(region.config_path, row["transaction_id"], row["subscriber_id"])
+        if current is None:
+            states.pop(chat_id, None)
+            return "Phiếu vừa được giao hoặc rời hàng chờ; không lưu chỉ định. Hãy tra cứu lại.", None, "Phiếu đã thay đổi."
+        ledger.set_manual_override(current["transaction_id"], current["subscriber_id"], requested)
+        states.pop(chat_id, None)
+        return (
+            f"Đã lưu chỉ định {current['transaction_id']} / {current['subscriber_id'] or '—'} cho {requested}. "
+            "App áp dụng ở lượt xử lý tiếp theo; bot chưa xác nhận giao thành công.",
+            None,
+            f"Đã chỉ định cho {requested}.",
+        )
     if data == "mbu:noop":
         return None, None, ""
     if data == "mbu:cancel":
@@ -502,7 +693,7 @@ def _write_resume_request(data_root: Path, region_key: str) -> None:
     temporary.replace(path)
 
 
-def _launch_app(region_key: str) -> None:
+def _launch_app(region_key: str, *, remote_control: bool = False) -> None:
     if getattr(sys, "frozen", False):
         bundle = next(
             (parent for parent in Path(sys.executable).resolve().parents if parent.suffix == ".app"),
@@ -510,9 +701,11 @@ def _launch_app(region_key: str) -> None:
         )
         if bundle is None:
             raise RuntimeError("Không xác định được ứng dụng ATS OneBSS để mở lại.")
-        command = ["/usr/bin/open", "-a", str(bundle), "--args", "--resume", region_key]
+        mode = "--remote-control" if remote_control else "--resume"
+        command = ["/usr/bin/open", "-a", str(bundle), "--args", mode, region_key]
     else:
-        command = [sys.executable, "-m", "ats_onebss.gui_main", "--resume", region_key]
+        mode = "--remote-control" if remote_control else "--resume"
+        command = [sys.executable, "-m", "ats_onebss.gui_main", mode, region_key]
     subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
@@ -560,6 +753,7 @@ def run_supervisor(region_key: str) -> None:
         commands_installed = False
         conversations: dict[str, dict] = {}
         state_path = data_root / f"{region_key}-worker-state.json"
+        sent_remote_results: set[str] = set()
         while True:
             try:
                 enabled, chat_id = _settings(data_root, region_key)
@@ -574,6 +768,16 @@ def run_supervisor(region_key: str) -> None:
                     except TelegramError as error:
                         log(f"Không cập nhật được menu Telegram; vẫn tiếp tục nghe lệnh: {error}")
                     commands_installed = True
+                result_path = data_root / f"remote-result-{region_key}.json"
+                try:
+                    result = json.loads(result_path.read_text(encoding="utf-8"))
+                    request_id = str(result.get("request_id", ""))
+                    if request_id and request_id not in sent_remote_results:
+                        send_message(token, chat_id, str(result.get("message", "Lệnh từ xa đã hoàn tất.")))
+                        sent_remote_results.add(request_id)
+                        result_path.unlink(missing_ok=True)
+                except (OSError, ValueError, TypeError):
+                    pass
                 if not initialized:
                     updates = _telegram_updates(token, None, 0)
                     offset = max(
@@ -648,8 +852,12 @@ def run_supervisor(region_key: str) -> None:
                         reply = "Không xử lý được yêu cầu. Kiểm tra nhật ký app hoặc thử lại."
                         resume_requested = False
                     if resume_requested:
+                        from .config import load_config
+                        from .ledger import Ledger
+
+                        Ledger(load_config(region.config_path).database).set_dispatch_paused(False)
                         if _active_worker(state_path):
-                            reply = "ATS OneBSS đang chạy; đã bỏ qua lệnh đăng nhập mới."
+                            reply = "Đã tiếp tục giao tự động. App đang chạy sẽ tiếp tục ở ranh giới xử lý an toàn kế tiếp."
                         else:
                             reply = (
                                 "Đã nhận /resume. ATS OneBSS đang khởi động lại "

@@ -543,6 +543,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.telegram_signals = TelegramSignals(self)
         self.update_signals = UpdateSignals(self)
         self._update_busy = False
+        self._remote_update_request_id: str | None = None
         self.closing_after_stop = False
         self.worker_state_path: Path | None = None
 
@@ -1273,23 +1274,43 @@ class ATSOneBSSWindow(QMainWindow):
             f"{backup_message}",
         )
 
-    def _check_version_update(self) -> None:
+    def _write_remote_update_result(self, message: str) -> bool:
+        request_id = self._remote_update_request_id
+        if not request_id:
+            return False
+        region = self._selected_region()
+        if not region:
+            return False
+        path = user_data_root() / f"remote-result-{region.key}.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps({"request_id": request_id, "message": message}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+        self._remote_update_request_id = None
+        return True
+
+    def _check_version_update(self, remote_request_id: str | None = None) -> None:
+        self._remote_update_request_id = remote_request_id
         region = self._selected_region()
         if not region or not region.enabled:
+            self._write_remote_update_result("Không thể cập nhật: miền đang chọn chưa được cấu hình.")
             return
         if self.process.state() != QProcess.NotRunning:
-            QMessageBox.warning(
-                self,
-                "Đang chạy",
-                "Hãy dừng tác vụ trước khi cập nhật ứng dụng.",
-            )
+            message = "App đang chạy; hãy dừng giao phiếu rồi yêu cầu cập nhật lại."
+            self._write_remote_update_result(message)
+            if not remote_request_id:
+                QMessageBox.warning(self, "Đang chạy", "Hãy dừng tác vụ trước khi cập nhật ứng dụng.")
             return
         if not region.update_repository:
-            QMessageBox.information(
-                self, "Chưa cấu hình", f"Chưa cấu hình kho cập nhật cho {region.name}."
-            )
+            message = f"Chưa cấu hình kho cập nhật cho {region.name}."
+            self._write_remote_update_result(message)
+            if not remote_request_id:
+                QMessageBox.information(self, "Chưa cấu hình", message)
             return
         if self._update_busy:
+            self._write_remote_update_result("App đang xử lý một yêu cầu cập nhật khác.")
             return
         self._update_busy = True
         self.update_version_button.setText("Đang kiểm tra…")
@@ -1312,7 +1333,9 @@ class ATSOneBSSWindow(QMainWindow):
     def _version_check_completed(self, release: object, error: str) -> None:
         if error:
             self._append_log(f"Kiểm tra phiên bản thất bại: {error}")
-            QMessageBox.warning(self, "Không kiểm tra được phiên bản", error)
+            remote = self._write_remote_update_result(f"Không kiểm tra được phiên bản: {error}")
+            if not remote:
+                QMessageBox.warning(self, "Không kiểm tra được phiên bản", error)
             self._update_busy = False
             self.update_version_button.setText("Kiểm tra phiên bản")
             self._set_process_controls(self.process.state() != QProcess.NotRunning)
@@ -1322,11 +1345,10 @@ class ATSOneBSSWindow(QMainWindow):
                 f"Không tìm thấy bản phát hành mới trên GitHub; "
                 f"phiên bản hiện tại là {__version__}."
             )
-            QMessageBox.information(
-                self,
-                "Không có bản mới",
-                f"Không có bản phát hành mới hơn trên GitHub. Phiên bản hiện tại: {__version__}.",
-            )
+            message = f"Không có bản mới hơn. Phiên bản hiện tại: {__version__}."
+            remote = self._write_remote_update_result(message)
+            if not remote:
+                QMessageBox.information(self, "Không có bản mới", message)
             self._update_busy = False
             self.update_version_button.setText("Kiểm tra phiên bản")
             self._set_process_controls(self.process.state() != QProcess.NotRunning)
@@ -1334,28 +1356,31 @@ class ATSOneBSSWindow(QMainWindow):
 
         assert isinstance(release, UpdateRelease)
         notes = release.notes or "Không có ghi chú phát hành."
-        prompt = QMessageBox(self)
-        prompt.setWindowTitle("Có phiên bản mới")
-        prompt.setIcon(QMessageBox.Information)
-        prompt.setText(
-            f"Có phiên bản {release.version} (hiện tại {__version__}).\n"
-            "Tải và cài đặt ngay?"
-        )
-        prompt.setInformativeText(notes[:4000])
-        prompt.setTextFormat(Qt.PlainText)
-        prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        prompt.setDefaultButton(QMessageBox.No)
-        if prompt.exec() != QMessageBox.Yes:
-            self._append_log(f"Đã hoãn cập nhật lên {release.version}.")
-            self._update_busy = False
-            self.update_version_button.setText("Kiểm tra phiên bản")
-            self._set_process_controls(self.process.state() != QProcess.NotRunning)
-            return
+        if not self._remote_update_request_id:
+            prompt = QMessageBox(self)
+            prompt.setWindowTitle("Có phiên bản mới")
+            prompt.setIcon(QMessageBox.Information)
+            prompt.setText(
+                f"Có phiên bản {release.version} (hiện tại {__version__}).\n"
+                "Tải và cài đặt ngay?"
+            )
+            prompt.setInformativeText(notes[:4000])
+            prompt.setTextFormat(Qt.PlainText)
+            prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            prompt.setDefaultButton(QMessageBox.No)
+            if prompt.exec() != QMessageBox.Yes:
+                self._append_log(f"Đã hoãn cập nhật lên {release.version}.")
+                self._update_busy = False
+                self.update_version_button.setText("Kiểm tra phiên bản")
+                self._set_process_controls(self.process.state() != QProcess.NotRunning)
+                return
         try:
             target = detect_install_target()
         except UpdateError as target_error:
             self._append_log(f"Không thể tự cài bản mới: {target_error}")
-            QMessageBox.warning(self, "Không thể tự cài đặt", str(target_error))
+            remote = self._write_remote_update_result(f"Không thể tự cài bản mới: {target_error}")
+            if not remote:
+                QMessageBox.warning(self, "Không thể tự cài đặt", str(target_error))
             self._update_busy = False
             self.update_version_button.setText("Kiểm tra phiên bản")
             self._set_process_controls(self.process.state() != QProcess.NotRunning)
@@ -1383,16 +1408,20 @@ class ATSOneBSSWindow(QMainWindow):
     def _update_download_completed(self, result: object, error: str) -> None:
         if error:
             self._append_log(f"Tải/cài đặt bản mới thất bại: {error}")
-            QMessageBox.critical(self, "Không cập nhật được", error)
+            remote = self._write_remote_update_result(f"Tải/cài đặt bản mới thất bại: {error}")
+            if not remote:
+                QMessageBox.critical(self, "Không cập nhật được", error)
             self._update_busy = False
             self.update_version_button.setText("Kiểm tra phiên bản")
             self._set_process_controls(self.process.state() != QProcess.NotRunning)
             return
         if not isinstance(result, tuple) or len(result) != 2:
+            remote = self._write_remote_update_result("Lỗi cập nhật: không nhận được gói cài đặt hợp lệ.")
             self._update_busy = False
             self.update_version_button.setText("Kiểm tra phiên bản")
             self._set_process_controls(self.process.state() != QProcess.NotRunning)
-            QMessageBox.critical(self, "Lỗi cập nhật", "Không nhận được gói cài đặt hợp lệ.")
+            if not remote:
+                QMessageBox.critical(self, "Lỗi cập nhật", "Không nhận được gói cài đặt hợp lệ.")
             return
         staged_app, backup_path = result
         try:
@@ -1405,7 +1434,9 @@ class ATSOneBSSWindow(QMainWindow):
             )
         except Exception as install_error:
             self._append_log(f"Không thể khởi chạy trình cài bản mới: {install_error}")
-            QMessageBox.critical(self, "Không cập nhật được", str(install_error))
+            remote = self._write_remote_update_result(f"Không thể khởi chạy trình cài bản mới: {install_error}")
+            if not remote:
+                QMessageBox.critical(self, "Không cập nhật được", str(install_error))
             self._update_busy = False
             self.update_version_button.setText("Kiểm tra phiên bản")
             self._set_process_controls(self.process.state() != QProcess.NotRunning)
@@ -1414,11 +1445,16 @@ class ATSOneBSSWindow(QMainWindow):
             f"Đã chuẩn bị bản cập nhật. Trình cài sẽ thay thế ứng dụng sau khi thoát; "
             f"bản sao lưu: {backup_path}."
         )
-        QMessageBox.information(
-            self,
-            "Đang cập nhật",
-            "Gói đã tải và xác minh. Ứng dụng sẽ đóng, được cập nhật rồi mở lại.",
+        remote = self._write_remote_update_result(
+            "Đã tải và xác minh gói cập nhật. Trình cài đang thay thế ứng dụng; "
+            "hãy kiểm tra phiên bản sau khi app mở lại."
         )
+        if not remote:
+            QMessageBox.information(
+                self,
+                "Đang cập nhật",
+                "Gói đã tải và xác minh. Ứng dụng sẽ đóng, được cập nhật rồi mở lại.",
+            )
         QTimer.singleShot(300, QApplication.instance().quit)
 
     def _start(self, mode: str) -> None:
@@ -2113,9 +2149,46 @@ class ATSOneBSSWindow(QMainWindow):
             self._append_log(f"Không khởi động được giám sát Telegram: {error}")
 
     def _check_remote_resume_request(self) -> None:
+        data_root = user_data_root()
+        # Remote updates are accepted only while the assignment worker is idle.
+        # Reject explicitly instead of leaving a Telegram command hanging.
+        for request_path in sorted(data_root.glob("remote-command-*.json")):
+            try:
+                request = json.loads(request_path.read_text(encoding="utf-8"))
+                region_key = str(request.get("region", ""))
+                request_id = str(request.get("request_id", ""))
+                action = str(request.get("action", ""))
+            except (OSError, ValueError, TypeError):
+                request_path.unlink(missing_ok=True)
+                continue
+            region = next(
+                (item for item in self.region_by_index if item.key == region_key), None
+            )
+            request_path.unlink(missing_ok=True)
+            if action != "update" or not request_id:
+                continue
+            if not region or not region.enabled:
+                self._write_remote_result_for_region(
+                    region_key, request_id, "Không thể cập nhật: miền chưa được cấu hình."
+                )
+                continue
+            if self.process.state() != QProcess.NotRunning:
+                self._write_remote_result_for_region(
+                    region_key, request_id,
+                    "App đang giao phiếu; hãy dừng và chờ tác vụ kết thúc rồi thử cập nhật lại.",
+                )
+                continue
+            index = self.region_by_index.index(region)
+            if self.region_combo.currentIndex() != index:
+                self.region_combo.setCurrentIndex(index)
+            self._append_log(f"Nhận lệnh cập nhật từ Telegram cho {region.name}.")
+            QTimer.singleShot(
+                300, lambda rid=request_id: self._check_version_update(rid)
+            )
+            return
+
         if self.process.state() != QProcess.NotRunning:
             return
-        data_root = user_data_root()
         for request_path in sorted(data_root.glob("remote-resume-*.json")):
             try:
                 request = json.loads(request_path.read_text(encoding="utf-8"))
@@ -2136,6 +2209,17 @@ class ATSOneBSSWindow(QMainWindow):
             self._append_log(f"Nhận lệnh /resume từ Telegram cho {region.name}.")
             QTimer.singleShot(300, lambda: self._start("run"))
             return
+
+    def _write_remote_result_for_region(
+        self, region_key: str, request_id: str, message: str
+    ) -> None:
+        path = user_data_root() / f"remote-result-{region_key}.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps({"request_id": request_id, "message": message}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
 
     def _load_onebss_credentials(self, region: Region) -> None:
         self.onebss_credentials_result.clear()

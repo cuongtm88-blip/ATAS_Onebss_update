@@ -60,12 +60,14 @@ jobs:
           from pathlib import Path
           import tempfile
           import types
+          import marshal
           from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
 
           app = Path(__import__("sys").argv[1])
           executable = app / "Contents/MacOS" / app.stem
+          carchive = CArchiveReader(str(executable))
           with tempfile.NamedTemporaryFile(suffix=".pyz") as pyz_file:
-              pyz_file.write(CArchiveReader(str(executable)).extract("PYZ.pyz"))
+              pyz_file.write(carchive.extract("PYZ.pyz"))
               pyz_file.flush()
               archive = ZlibArchiveReader(pyz_file.name)
 
@@ -97,6 +99,9 @@ jobs:
               ledger_module = archive.extract("ats_onebss.ledger")
               bot_handler = find_code(remote, "_handle_bot_message")
               supervisor = find_code(remote, "run_supervisor")
+              lookup_rows = find_code(remote, "_find_all_ticket_rows")
+              lookup_markup = find_code(remote, "_lookup_markup")
+              lookup_text = find_code(remote, "_lookup_text")
               set_bot_commands = find_code(telegram_module, "set_bot_commands")
               find_assignments = find_code(ledger_module, "find_assignments")
               assert bot_handler and all(
@@ -106,6 +111,17 @@ jobs:
                       "leave_dates", "leave_session", "leave_percent",
                   )
               )
+              assert bot_handler and {
+                  "_find_all_ticket_rows", "_lookup_markup", "lookup_results",
+                  "set_dispatch_paused", "remote-command-",
+              } <= set(bot_handler.co_names) | set(bot_handler.co_consts)
+              assert lookup_rows and {"find_assignments", "unassigned_rows"} <= set(lookup_rows.co_names)
+              assert lookup_markup and "_ticket_callback_ref" in lookup_markup.co_names
+              assert lookup_markup and any(
+                  isinstance(value, tuple) and "callback_data" in value
+                  for value in lookup_markup.co_consts
+              )
+              assert lookup_text and "ticket_status" in lookup_text.co_consts
               assert supervisor and {
                   "set_bot_commands", "_handle_bot_message", "_store_otp_for_waiter",
               } <= set(supervisor.co_names)
@@ -119,6 +135,15 @@ jobs:
                   for value in set_bot_commands.co_consts
               )
               assert set_bot_commands and "chuagiao" in repr(set_bot_commands.co_consts)
+              assert set_bot_commands and all(
+                  f"'{command}'" in repr(set_bot_commands.co_consts)
+                  for command in ("chay", "dung", "capnhat")
+              )
+              # PyInstaller stores the entry-point script in the outer CArchive
+              # as a marshaled code object, not inside the PYZ package archive.
+              gui_main = marshal.loads(carchive.extract("gui_main"))
+              gui_main_entry = find_code(gui_main, "main")
+              assert gui_main_entry and "--remote-control" in gui_main_entry.co_consts
               assert find_assignments and "transaction_id" in repr(find_assignments.co_consts)
               assert plan_assignments and "sheet_service" in plan_assignments.co_names
               assert plan_assignments and "assignment_cohort_key" in plan_assignments.co_names
@@ -283,6 +308,9 @@ jobs:
               recover_reassignments = find_code(ledger_module, "recover_local_reassignments")
               assigned_rows = find_code(ledger_module, "assigned_rows")
               pause_control = find_code(gui, "_toggle_dispatch_pause")
+              remote_request_handler = find_code(gui, "_check_remote_resume_request")
+              remote_update_handler = find_code(gui, "_check_version_update")
+              remote_update_completed = find_code(gui, "_version_check_completed")
               queue_reassign_ui = find_code(gui, "_queue_reassignment")
               queue_window = find_code(cli, "_queue_read_window_size")
               working_time_block = find_code(cli, "_working_time_block_reason")
@@ -333,6 +361,17 @@ jobs:
               )
               assert local_reassign and {"reassign", "replace_assignee"} <= set(local_reassign.co_names)
               assert pause_control and "set_dispatch_paused" in pause_control.co_names
+              assert remote_request_handler and any(
+                  isinstance(value, str) and value.startswith("remote-command-")
+                  for value in remote_request_handler.co_consts
+              )
+              assert remote_request_handler and any(
+                  isinstance(value, types.CodeType)
+                  and "_check_version_update" in value.co_names
+                  for value in remote_request_handler.co_consts
+              )
+              assert remote_update_handler and "_remote_update_request_id" in remote_update_handler.co_names
+              assert remote_update_completed and "_write_remote_update_result" in remote_update_completed.co_names
               assert queue_reassign_ui and "queue_reassignments" in queue_reassign_ui.co_names
               assert queue_reassign_ui and "selectedRows" in queue_reassign_ui.co_names
               assert queue_reassign_ui and "isRowHidden" in queue_reassign_ui.co_names
@@ -386,7 +425,8 @@ jobs:
               print("Verified packaged Syncfusion Grid selection API and rendered checkbox state check.")
               print("Verified packaged calendar sync crash recovery before OneBSS startup and during cycles.")
               print("Verified packaged canonical-service ticket cohort pinning.")
-              print("Verified packaged Telegram menu, lookup, reassignment and leave workflows.")
+              print("Verified packaged Telegram lookup across assigned/unassigned tickets and status-specific action buttons.")
+              print("Verified packaged Telegram remote start/stop and idle-only update request with result reporting.")
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -425,5 +465,8 @@ jobs:
             - Thêm tab Phiếu đã giao theo ngày; hỗ trợ giao lại tuần tự trên OneBSS và cập nhật dòng Google Sheet hiện có.
             - Giữ các phiếu cùng Tên KH, dịch vụ chuẩn ghi Sheet và địa chỉ LĐ vào cùng một người nhận kể cả sau khi khởi động lại app.
             - Thêm menu Telegram: /resume, tra cứu mã phiếu, yêu cầu giao lại có xác nhận, thêm lịch nghỉ và hủy thao tác. Chỉ Chat ID riêng tư đã cấu hình được phép sử dụng.
+            - Tìm phiếu trên Telegram gộp phiếu đã giao trong sổ app và phiếu chưa giao hiện tại; kết quả phân biệt trạng thái và có nút giao lại/chỉ định đúng theo trạng thái. Đây không phải lịch sử đầy đủ truy vấn trực tiếp trên OneBSS.
+            - Thêm nút/lệnh Telegram bắt đầu hoặc tạm dừng giao tự động từ xa; dừng an toàn tại ranh giới lô đang xử lý.
+            - Thêm nút/lệnh cập nhật từ Telegram. App chỉ nhận cập nhật khi worker giao phiếu đã dừng, xác minh SHA-256 gói tải xuống và phản hồi tiến độ/kết quả về bot.
             - Phiếu chưa giao giữ lại Tên KH, Tỉnh LĐ và thông tin chi tiết OneBSS qua các lần làm mới; mọi phiếu chờ đều có trạng thái/lý do thay vì để trống.
             - Sửa đồng bộ lịch nghỉ sau khi hủy, OTP Telegram đến trễ và phục hồi trình duyệt khi target OneBSS đóng lúc đăng nhập.

@@ -57,7 +57,7 @@ def test_set_bot_commands_registers_menu_commands(monkeypatch):
     assert captured["url"].endswith("/botTOKEN/setMyCommands")
     assert {item["command"] for item in commands} >= {
         "menu", "resume", "tim", "giaolai", "nghiphep", "chuagiao",
-        "confirm", "huy"
+        "confirm", "huy", "chay", "dung", "capnhat"
     }
 
 
@@ -117,6 +117,87 @@ def test_menu_handler_starts_lookup_and_reassignment_flows():
     assert not is_resume
     assert states["12345"]["flow"] == "lookup"
     assert "mã giao dịch" in reply
+
+
+def test_lookup_merges_assigned_and_unassigned_by_transaction_and_subscriber(tmp_path):
+    ledger = Ledger(tmp_path / "lookup.db")
+    assignment = ledger.stage(Assignment(
+        Ticket("GD-200", "TB-1", "Fiber", customer_name="Khách A"),
+        ("An",), Decimal("17"), 3,
+    ))
+    ledger.mark(assignment, "onebss_saved")
+    ledger.remember_unassigned([
+        Ticket("GD-200", "TB-2", "Mega NT", customer_name="Khách B"),
+    ], {"GD-200|TB-2": "Thiếu quy tắc"})
+
+    rows = remote._find_all_ticket_rows(ledger, " gd-200 ")
+
+    assert [(row["subscriber_id"], row["ticket_status"]) for row in rows] == [
+        ("TB-1", "Đã giao"), ("TB-2", "Chưa giao"),
+    ]
+    markup = remote._lookup_markup(rows)
+    assert markup["inline_keyboard"][0][0]["callback_data"].startswith("mbs:r:0:")
+    assert markup["inline_keyboard"][1][0]["callback_data"].startswith("mbs:a:1:")
+    text = remote._lookup_text(rows)
+    assert "Khách A" in text and "Khách B" in text
+
+
+def test_remote_start_and_stop_toggle_dispatch_pause(tmp_path, monkeypatch):
+    database = tmp_path / "north.db"
+    config = SimpleNamespace(database=database)
+    monkeypatch.setattr("ats_onebss.config.load_config", lambda _path: config)
+    region = SimpleNamespace(config_path=tmp_path / "config.toml")
+    args = ("123", "north", "TOKEN", tmp_path / "support", region, ("An",), {})
+    ledger = Ledger(database)
+
+    stopped = remote._handle_bot_message("/dung", *args)
+    assert not stopped[0] and "tạm dừng" in stopped[1]
+    assert ledger.dispatch_paused()
+
+    started = remote._handle_bot_message("/chay", *args)
+    assert started[0]
+    assert not ledger.dispatch_paused()
+
+
+def test_remote_update_queues_request_and_launches_idle_gui(tmp_path, monkeypatch):
+    config = SimpleNamespace(database=tmp_path / "north.db")
+    monkeypatch.setattr("ats_onebss.config.load_config", lambda _path: config)
+    monkeypatch.setattr(remote, "_active_worker", lambda _path: False)
+    monkeypatch.setattr(remote, "_gui_running", lambda _root: False)
+    launched = []
+    monkeypatch.setattr(
+        remote, "_launch_app",
+        lambda region_key, *, remote_control=False: launched.append((region_key, remote_control)),
+    )
+    region = SimpleNamespace(
+        config_path=tmp_path / "config.toml", update_repository="owner/repo",
+    )
+    data_root = tmp_path / "support"
+    data_root.mkdir()
+
+    result = remote._handle_bot_message(
+        "/capnhat", "123", "north", "TOKEN", data_root,
+        region, ("An",), {},
+    )
+
+    request = __import__("json").loads(
+        (data_root / "remote-command-north.json").read_text(encoding="utf-8")
+    )
+    assert not result[0] and "SHA-256" in result[1]
+    assert request["action"] == "update" and request["region"] == "north"
+    assert request["request_id"]
+    assert launched == [("north", True)]
+
+
+def test_remote_update_refuses_active_worker(tmp_path, monkeypatch):
+    monkeypatch.setattr(remote, "_active_worker", lambda _path: True)
+    region = SimpleNamespace(update_repository="owner/repo")
+    result = remote._handle_bot_message(
+        "/capnhat", "123", "north", "TOKEN", tmp_path / "support",
+        region, ("An",), {},
+    )
+    assert not result[0]
+    assert "App đang giao phiếu" in result[1]
 
 
 def test_unassigned_menu_lists_tickets_and_queues_exact_ticket_override(tmp_path, monkeypatch):

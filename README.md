@@ -1,5 +1,14 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.117
+
+Khắc phục parser đọc chi tiết form OneBSS ở giao diện tách nhãn và ô nhập
+thành các cột riêng: liên kết nhãn với control gần nhất theo vị trí hiển thị,
+chỉ nhận kết quả khi control gần nhất không mơ hồ. Chuẩn hóa nhãn `Tên KH` /
+`Tên khách hàng` và `Tên TB` / `Tên thuê bao`. Thêm kiểm thử chạy trên DOM
+Chromium thật; CI cài Chromium trước khi chạy test để không lặp lại lỗi test
+mock không phản ánh markup OneBSS.
+
 ## Phiên bản Miền Bắc 0.9.116
 
 Sửa triệt để việc đọc Tên KH/Tên khách hàng trên form OneBSS: bản 0.9.115 chỉ

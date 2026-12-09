@@ -1498,6 +1498,7 @@ class OneBSSClient:
         assert self.page
         aliases = {
             "tên kh": {"tên kh", "tên khách hàng"},
+            "tên tb": {"tên tb", "tên thuê bao"},
         }
         accepted_labels = aliases.get(normalize(label), {normalize(label)})
         rows = self.page.locator("#frmGiaoViecVIP .info-row")
@@ -1521,7 +1522,8 @@ class OneBSSClient:
                 """(root, expectedLabels) => {
                     const clean = value => (value || '').normalize('NFC')
                         .replace(/\\s+/g, ' ').trim().toLocaleLowerCase('vi-VN')
-                        .replace(/[：:]$/, '').replace(/\\s*\\(\\*\\)$/, '').trim();
+                        .replace(/[：:]$/, '').replace(/\\s*\\(\\*\\)$/, '')
+                        .replace(/\\s*\\*$/, '').trim();
                     const expected = new Set(expectedLabels.map(clean));
                     const controls = 'input, textarea, select, [contenteditable="true"]';
                     const visible = element => {
@@ -1535,6 +1537,15 @@ class OneBSSClient:
                         if (element.matches('[contenteditable="true"]'))
                             return element.innerText?.trim() || '';
                         return (element.value ?? element.innerText ?? element.textContent ?? '').trim();
+                    };
+                    const allControls = Array.from(root.querySelectorAll(controls)).filter(visible);
+                    const controlScore = (caption, control) => {
+                        const a = caption.getBoundingClientRect();
+                        const b = control.getBoundingClientRect();
+                        const horizontalGap = Math.max(0, a.left - b.right, b.left - a.right);
+                        const verticalGap = Math.max(0, a.top - b.bottom, b.top - a.bottom);
+                        const centerY = Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2);
+                        return verticalGap * 4 + horizontalGap + centerY * 2;
                     };
                     const candidates = Array.from(root.querySelectorAll('*')).filter(
                         element => visible(element) && !element.querySelector(controls) && expected.has(clean(
@@ -1569,6 +1580,22 @@ class OneBSSClient:
                             if (adjacent.length === 1) return read(adjacent[0]);
                             const local = Array.from(branch.querySelectorAll(controls)).filter(visible);
                             if (local.length === 1) return read(local[0]);
+                        }
+                        // Some OneBSS layouts put all captions and controls in
+                        // separate sibling columns of one wide row. In that
+                        // case the nearest row contains several controls, so
+                        // counting controls in the row cannot associate them.
+                        // Pick the visually nearest control to the exact
+                        // caption (same line/column wins); refuse an ambiguous
+                        // tie instead of silently reading another customer's
+                        // field.
+                        const ranked = allControls
+                            .map(control => ({ control, score: controlScore(caption, control) }))
+                            .sort((left, right) => left.score - right.score);
+                        if (ranked.length) {
+                            const [best, next] = ranked;
+                            if (best.score <= 160 && (!next || next.score - best.score > 24))
+                                return read(best.control);
                         }
                         const next = caption.nextElementSibling;
                         if (next && !next.matches(controls)) {

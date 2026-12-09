@@ -631,6 +631,52 @@ def test_detail_value_falls_back_when_onebss_detail_markup_changes():
     assert asyncio.run(client._detail_value("Tên KH")) == "Cục Tin Học Và Thống Kê Tài Chính"
 
 
+def test_detail_value_reads_customer_from_real_split_column_dom():
+    """Exercise the fallback against Chromium DOM, not a mocked evaluate result."""
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            page = await browser.new_page(viewport={"width": 1200, "height": 700})
+            await page.set_content("""
+                <style>
+                  #frmGiaoViecVIP { width: 1000px; font: 16px Arial; }
+                  .row { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+                  .cell { display: flex; flex-direction: column; min-height: 58px; }
+                  .caption { height: 24px; }
+                  input { height: 28px; }
+                </style>
+                <div id="frmGiaoViecVIP">
+                  <div class="row">
+                    <div class="cell"><span class="caption">Mã GD bán</span><input value="00054331"></div>
+                    <div class="cell"><span class="caption">Tên khách hàng</span><input value="Ngân Hàng Tmcp Lộc Phát Việt Nam"></div>
+                    <div class="cell"><span class="caption">Tên thuê bao</span><input value="Ngân Hàng Tmcp Lộc Phát Việt Nam"></div>
+                  </div>
+                  <div class="row">
+                    <div class="cell"><span class="caption">Địa chỉ KH</span><input value="Địa chỉ khách hàng"></div>
+                    <div class="cell"><span class="caption">Mã khách hàng</span><input value="KDN00000478"></div>
+                    <div class="cell"><span class="caption">Loại hình</span><input value="BCĐ0A1VNTVNT002"></div>
+                  </div>
+                </div>
+            """)
+            client = OneBSSClient(SimpleNamespace())
+            client.page = page
+            try:
+                customer = await client._detail_value("Tên KH")
+                subscriber = await client._detail_value("Tên TB")
+                transaction = await client._detail_value("Mã GD bán")
+                return customer, subscriber, transaction
+            finally:
+                await browser.close()
+
+    assert asyncio.run(run()) == (
+        "Ngân Hàng Tmcp Lộc Phát Việt Nam",
+        "Ngân Hàng Tmcp Lộc Phát Việt Nam",
+        "00054331",
+    )
+
+
 def test_verified_subscriber_name_fills_blank_customer_name_for_project_check():
     class Cells:
         async def evaluate_all(self, _script):

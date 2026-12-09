@@ -1542,6 +1542,42 @@ class OneBSSClient:
             await self.page.wait_for_timeout(250)
         return False
 
+    async def _activate_ticket_detail(self, ticket: Ticket) -> str | None:
+        """Activate one exact grid row and retry once if the detail form lags."""
+        assert self.page
+        last_detail = ("", "")
+        for attempt in range(2):
+            await self.page.wait_for_function(
+                """() => !Array.from(document.querySelectorAll('.overlay-common.show'))
+                    .some(element => {
+                        const style = getComputedStyle(element);
+                        return style.display !== 'none' && style.visibility !== 'hidden';
+                    })""",
+                timeout=8_000,
+            )
+            row = await self._ticket_row(ticket)
+            cell = row.locator("td.e-rowcell:not(.e-gridchkbox)").first
+            if await cell.count():
+                await cell.click()
+            else:
+                await row.click()
+            if await self._wait_for_ticket_detail(ticket):
+                return None
+            last_detail = (
+                await self._detail_value("Mã GD bán"),
+                await self._detail_value("Tên TB"),
+            )
+            if attempt == 0:
+                await self.page.wait_for_timeout(500)
+
+        shown_transaction, shown_subscriber = last_detail
+        return (
+            f"OneBSS chưa nạp chi tiết phiếu {ticket.key} sau 2 lần kích hoạt; "
+            f"mong đợi Mã GD bán={ticket.transaction_id!r}, "
+            f"Tên TB={ticket.subscriber_name!r}; hiện trên form "
+            f"Mã GD bán={shown_transaction!r}, Tên TB={shown_subscriber!r}."
+        )
+
     async def _technical_value(self, label: str) -> str:
         """Read one value from the HTML technical-information panel."""
         assert self.page
@@ -2217,16 +2253,10 @@ class OneBSSClient:
         await _set_grid_row_selection(grid, [])
 
         first_ticket = assignments[0].ticket
-        first_row = await self._ticket_row(first_ticket)
-        data_cell = first_row.locator("td.e-rowcell:not(.e-gridchkbox)").first
-        if await data_cell.count():
-            await data_cell.click()
-        else:
-            await first_row.click()
-        if not await self._wait_for_ticket_detail(first_ticket):
+        detail_error = await self._activate_ticket_detail(first_ticket)
+        if detail_error:
             raise TicketDetailNotLoadedError(
-                f"OneBSS chưa nạp chi tiết phiếu đầu lô {first_ticket.key}; "
-                "đã dừng trước khi mở popup giao việc"
+                f"{detail_error} Đã dừng trước khi mở popup giao việc."
             )
 
         # Reacquire the grid after OneBSS updates the detail panel, then set

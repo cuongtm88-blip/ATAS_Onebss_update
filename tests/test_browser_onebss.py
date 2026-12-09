@@ -456,6 +456,37 @@ def test_mega_connection_reference_is_read_from_verified_technical_panel():
     client._technical_value.assert_awaited_once_with("Hướng kết nối")
 
 
+def test_activate_ticket_detail_retries_once_and_reports_loaded_values():
+    class Cell:
+        count = AsyncMock(return_value=1)
+        click = AsyncMock()
+
+    class Row:
+        def locator(self, selector):
+            assert selector == "td.e-rowcell:not(.e-gridchkbox)"
+            return SimpleNamespace(first=Cell())
+
+    async def run():
+        client = OneBSSClient(SimpleNamespace())
+        client.page = SimpleNamespace(
+            wait_for_function=AsyncMock(),
+            wait_for_timeout=AsyncMock(),
+        )
+        client._ticket_row = AsyncMock(return_value=Row())
+        client._wait_for_ticket_detail = AsyncMock(
+            side_effect=[False, True]
+        )
+        client._detail_value = AsyncMock(side_effect=["OLD-GD", "OLD-TB"])
+        ticket = Ticket("GD-1", "TB-1", "Fiber", subscriber_name="Khách A")
+        result = await client._activate_ticket_detail(ticket)
+        return client, result
+
+    client, result = asyncio.run(run())
+    assert result is None
+    assert client._ticket_row.await_count == 2
+    assert client._wait_for_ticket_detail.await_count == 2
+
+
 def test_project_details_wait_for_form_to_refresh_instead_of_using_previous_ticket():
     class Cells:
         async def evaluate_all(self, _script):

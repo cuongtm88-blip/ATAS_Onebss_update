@@ -1,5 +1,11 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.115
+
+- Thử kích hoạt lại đúng dòng phiếu một lần nếu OneBSS chưa cập nhật chi tiết.
+- Nếu chi tiết vẫn không khớp, chuyển riêng phiếu đó vào Phiếu chưa giao kèm dữ
+  liệu mong đợi/đang hiển thị; các phiếu khác tiếp tục được xử lý.
+
 ## Phiên bản Miền Bắc 0.9.114
 
 Sửa lỗi OneBSS không nạp chi tiết phiếu đầu lô: app đưa phiếu đó vào

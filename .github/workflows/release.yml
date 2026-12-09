@@ -106,10 +106,15 @@ jobs:
               assert supervisor and {
                   "set_bot_commands", "_handle_bot_message", "_store_otp_for_waiter",
               } <= set(supervisor.co_names)
+              bot_callback = find_code(remote, "_handle_bot_callback")
+              assert bot_callback and {
+                  "unassigned_list", "unassigned_assignee", "set_manual_override",
+              } <= set(bot_callback.co_names)
               assert set_bot_commands and any(
                   isinstance(value, str) and "setMyCommands" in value
                   for value in set_bot_commands.co_consts
               )
+              assert set_bot_commands and "chuagiao" in repr(set_bot_commands.co_consts)
               assert find_assignments and "transaction_id" in repr(find_assignments.co_consts)
               assert plan_assignments and "sheet_service" in plan_assignments.co_names
               assert plan_assignments and "assignment_cohort_key" in plan_assignments.co_names
@@ -169,6 +174,14 @@ jobs:
                   and "chưa nạp chi tiết phiếu đầu lô" in value
                   for value in assign_once.co_consts
               )
+              customer_detail = find_code(browser, "_detail_value")
+              assert customer_detail and {
+                  "tên kh", "tên khách hàng",
+              } <= set(customer_detail.co_consts)
+              detail_enrichment = find_code(browser, "enrich_ticket_details")
+              assert detail_enrichment and {
+                  "_detail_value", "customer_name", "subscriber_name",
+              } <= set(detail_enrichment.co_names)
               assert save_and_send and "_click_dialog_action" in save_and_send.co_names
               assert reassign_ticket and "_verify_reassignment_after_reload" in reassign_ticket.co_names
               assert verify_reassignment and {
@@ -223,6 +236,20 @@ jobs:
               assert event_writer and "," in event_writer.co_consts
               assert find_code(cli, "sync_attendance_calendar")
               process_available = find_code(cli, "process_available")
+              detail_error = find_code(browser, "TicketDetailNotLoadedError")
+              discard_uncommitted = find_code(ledger_module, "discard_uncommitted")
+              assert detail_error is not None
+              assert process_available and {
+                  "TicketDetailNotLoadedError", "discard_uncommitted",
+              } <= set(process_available.co_names)
+              assert process_available and "detail_failures" in process_available.co_varnames
+              assert discard_uncommitted and "onebss_saved = 0" in repr(discard_uncommitted.co_consts)
+              assert process_available and any(
+                  isinstance(value, str)
+                  and "Phiếu chưa giao" in value
+                  and "tiếp tục các phiếu khác" in value
+                  for value in process_available.co_consts
+              )
               local_reassign = find_code(cli, "process_local_reassignment")
               remember_unassigned = find_code(ledger_module, "remember_unassigned")
               dispatch_paused = find_code(ledger_module, "dispatch_paused")

@@ -465,6 +465,81 @@ def test_process_available_uses_twenty_ticket_read_windows_only_above_fifty(
     assert assign_sizes == expected_assign_sizes
 
 
+def test_process_available_skips_ticket_when_detail_does_not_load_and_continues(
+    monkeypatch, tmp_path,
+):
+    tickets = [Ticket("GD1", "TB1", "Fiber"), Ticket("GD2", "TB2", "Fiber")]
+    assign_calls = []
+    discarded = []
+
+    class OneBSS:
+        def __init__(self):
+            self.tickets = list(tickets)
+
+        async def visible_tickets(self, *, refresh):
+            assert refresh is False
+            return list(self.tickets)
+
+        async def refresh_tickets(self):
+            pass
+
+        async def assign(self, assignments):
+            assign_calls.append([item.ticket.key for item in assignments])
+            if len(assign_calls) == 1:
+                raise cli.TicketDetailNotLoadedError("detail timeout")
+            keys = {item.ticket.key for item in assignments}
+            self.tickets = [ticket for ticket in self.tickets if ticket.key not in keys]
+
+    class Ledger:
+        def stage(self, assignment):
+            return assignment
+
+        def mark(self, *_args):
+            pass
+
+        def manual_overrides(self):
+            return {}
+
+        def discard_uncommitted(self, keys):
+            discarded.append(keys)
+
+    async def fake_collect_plan(
+        _config, client, _ledger, *, completed_keys, ticket_snapshot=None,
+        visible_snapshot=None, **_kwargs,
+    ):
+        selected = (
+            ticket_snapshot if ticket_snapshot is not None
+            else await client.visible_tickets(refresh=False)
+        )
+        visible = visible_snapshot if visible_snapshot is not None else selected
+        assignments = [
+            cli.Assignment(ticket, ("Người A",), Decimal(1), 1)
+            for ticket in selected if ticket.key not in completed_keys
+        ]
+        return assignments, [], cli._ticket_counts(visible)
+
+    monkeypatch.setattr(cli, "collect_plan", fake_collect_plan)
+    monkeypatch.setattr(cli, "attendance_adjusted_config", lambda value: value)
+    monkeypatch.setattr(cli, "sync_pending", AsyncMock())
+    config = SimpleNamespace(
+        excluded_members=(), attendance_calendar_file=None,
+        read_batch_size=None, read_batch_threshold=50, batch_size=20,
+        preview_csv=tmp_path / "preview_assignments.csv", error_retry_seconds=1,
+    )
+
+    completed, skipped = asyncio.run(cli.process_available(
+        config, OneBSS(), object(), Ledger(), SimpleNamespace(enabled=False), set(), {}, {},
+    ))
+
+    assert completed == 1
+    assert skipped == 1
+    assert assign_calls == [["GD1|TB1", "GD2|TB2"], ["GD2|TB2"]]
+    assert discarded == [["GD1|TB1", "GD2|TB2"]]
+    skipped_csv = (tmp_path / "preview_skipped.csv").read_text(encoding="utf-8-sig")
+    assert "GD1" in skipped_csv
+    assert "detail timeout" in skipped_csv
+
+
 def test_process_available_refreshes_sheet_ratio_before_next_ticket(monkeypatch, tmp_path):
     rule = ServiceRule(3, "Fiber", Decimal(17), "", (
         Member("An", "Nhóm 1", "Chính"), Member("Bình", "Nhóm 1", "Chính")))

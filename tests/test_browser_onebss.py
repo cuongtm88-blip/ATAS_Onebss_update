@@ -528,6 +528,101 @@ def test_project_details_wait_for_form_to_refresh_instead_of_using_previous_tick
     assert enriched_ticket.customer_name == "Trường THCS và THPT Khánh Yên"
 
 
+def test_detail_value_accepts_renamed_customer_label():
+    class Field:
+        @property
+        def first(self):
+            return self
+
+        async def count(self):
+            return 1
+
+        async def input_value(self):
+            return "Ngân Hàng Tmcp Lộc Phát Việt Nam"
+
+    class Keys:
+        @property
+        def first(self):
+            return self
+
+        async def count(self):
+            return 1
+
+        async def inner_text(self):
+            return "Tên khách hàng"
+
+    class Row:
+        def locator(self, selector):
+            return Keys() if selector == ".key" else Field()
+
+        async def is_visible(self):
+            return True
+
+    class Rows:
+        async def count(self):
+            return 1
+
+        def nth(self, index):
+            assert index == 0
+            return Row()
+
+    client = OneBSSClient(SimpleNamespace())
+    client.page = SimpleNamespace(
+        locator=lambda selector: Rows() if selector == "#frmGiaoViecVIP .info-row" else None
+    )
+
+    assert asyncio.run(client._detail_value("Tên KH")) == "Ngân Hàng Tmcp Lộc Phát Việt Nam"
+
+
+def test_verified_subscriber_name_fills_blank_customer_name_for_project_check():
+    class Cells:
+        async def evaluate_all(self, _script):
+            return [{
+                "text": "VNP-LD/00080001",
+                "label": "VNP-LD/00080001 column header Mã giao dịch bán",
+            }, {
+                "text": "fbr000001",
+                "label": "fbr000001 column header Mã thuê bao bán",
+            }]
+
+    class Row:
+        async def click(self):
+            pass
+
+        def locator(self, selector):
+            assert selector == "td"
+            return Cells()
+
+    client = OneBSSClient(SimpleNamespace())
+    client.page = SimpleNamespace(
+        wait_for_timeout=AsyncMock(), wait_for_function=AsyncMock()
+    )
+    client._ticket_row = AsyncMock(return_value=Row())
+    customer = "Cục Tin Học Và Thống Kê Tài Chính"
+    client._detail_value = AsyncMock(side_effect=lambda label: {
+        "Mã GD bán": "VNP-LD/00080001",
+        "Tên TB": customer,
+        "Tên KH": "",
+        "Ghi chú": "",
+        "Địa chỉ LĐ": "Số 1, Hà Nội",
+    }.get(label, ""))
+    ticket = Ticket(
+        "VNP-LD/00080001", "fbr000001", "Fiber", subscriber_name=customer
+    )
+    project = ProjectRule(
+        name="Dự án BTC",
+        contains=customer,
+        match_fields=("customer_name",),
+        priority=90,
+        route_field="labor_address",
+        routes=(ProjectRoute("Đoàn Hải Hà", ("Hà Nội",)),),
+    )
+
+    result = asyncio.run(client.enrich_ticket_details([ticket], [project]))
+
+    assert result[0].customer_name == customer
+
+
 def test_profile_lock_prevents_two_sessions(tmp_path: Path):
     first = BrowserSession(SimpleNamespace(browser_profile=tmp_path / "profile"))
     second = BrowserSession(SimpleNamespace(browser_profile=tmp_path / "profile"))

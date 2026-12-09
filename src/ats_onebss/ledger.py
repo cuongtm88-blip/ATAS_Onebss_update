@@ -573,6 +573,19 @@ class Ledger:
                     (assignment.ticket.key,),
                 )
 
+    def discard_uncommitted(self, ledger_keys: list[str]) -> None:
+        """Remove staged assignments when OneBSS rejected preflight before saving."""
+        keys = tuple(dict.fromkeys(key for key in ledger_keys if key))
+        if not keys:
+            return
+        placeholders = ",".join("?" for _ in keys)
+        with self.connect() as db:
+            db.execute(
+                f"DELETE FROM assignments WHERE onebss_saved = 0 "
+                f"AND ticket_key IN ({placeholders})",
+                keys,
+            )
+
     def remember_pending_project(
         self, ticket: Ticket, project_name: str, assignee: str
     ) -> None:

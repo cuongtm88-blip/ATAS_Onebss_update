@@ -21,7 +21,12 @@ from .attendance import (
     working_dates,
 )
 from .calendar_sync import HEADER as CALENDAR_HEADER, sync_calendar
-from .browser import BrowserSession, GoogleSheetClient, OneBSSClient
+from .browser import (
+    BrowserSession,
+    GoogleSheetClient,
+    OneBSSClient,
+    TicketDetailNotLoadedError,
+)
 from .config import Config, load_config
 from .credentials import load_credentials
 from .dashboard import DashboardClient
@@ -718,11 +723,12 @@ async def process_available(
     window_keys: set[str] = set()
     already_read: set[str] = set()
     skipped_all: list[tuple[object, str]] = []
+    detail_failures: dict[str, tuple[Ticket, str]] = {}
     window_number = 0
     while True:
         if getattr(ledger, "dispatch_paused", lambda: False)():
             print("Đang tạm dừng giao tự động theo yêu cầu trong tab Phiếu chưa giao.")
-            return completed, len(skipped_all)
+            return completed, len(skipped_all) + len(detail_failures)
         if config.attendance_calendar_file is not None:
             calendar = load_calendar(config.attendance_calendar_file)
             now = datetime.now(ZoneInfo(config.timezone))
@@ -748,9 +754,9 @@ async def process_available(
                 if not candidates:
                     write_skipped(
                         config.preview_csv.with_name("preview_skipped.csv"),
-                        skipped_all,
+                        [*skipped_all, *detail_failures.values()],
                     )
-                    return completed, len(skipped_all)
+                    return completed, len(skipped_all) + len(detail_failures)
                 window_keys = {ticket.key for ticket in candidates}
                 already_read.update(window_keys)
                 window_number += 1
@@ -761,11 +767,15 @@ async def process_available(
             window_tickets = [
                 ticket for ticket in _unique_tickets(snapshot)
                 if ticket.key in window_keys
+                and ticket.key not in detail_failures
             ]
         elif snapshot is not None:
             # For queues at or below the threshold, keep the existing full
             # planning path while reusing the snapshot used to count the queue.
-            window_tickets = snapshot
+            window_tickets = [
+                ticket for ticket in snapshot
+                if ticket.key not in detail_failures
+            ]
         assignments, skipped, visible_counts = await collect_plan(
             config, onebss, ledger, refresh=False, completed_keys=processed,
             sheet_assignees=sheet_assignees,
@@ -776,7 +786,12 @@ async def process_available(
         if remember_unassigned:
             remember_unassigned(
                 snapshot if snapshot is not None else await onebss.visible_tickets(refresh=False),
-                {ticket.key: reason for ticket, reason in [*skipped_all, *skipped]},
+                {
+                    ticket.key: reason
+                    for ticket, reason in [
+                        *skipped_all, *skipped, *detail_failures.values()
+                    ]
+                },
             )
         # Permit a new occurrence only after the ticket disappeared from a
         # refreshed snapshot. A still-visible row is not assigned repeatedly.
@@ -790,7 +805,7 @@ async def process_available(
                     f"Đã đến ngoài giờ làm việc ({now:%H:%M}); "
                     "dừng trước khi giao lô tiếp theo."
                 )
-                return completed, len(skipped)
+                return completed, len(skipped) + len(detail_failures)
             current_leave = members_on_leave(calendar, now)
             live_excluded = tuple(dict.fromkeys((*base_excluded, *current_leave)))
             if set(live_excluded) != set(config.excluded_members):
@@ -798,13 +813,16 @@ async def process_available(
                 continue
         write_preview(config.preview_csv, assignments)
         if read_size is None:
-            write_skipped(config.preview_csv.with_name("preview_skipped.csv"), skipped)
+            write_skipped(
+                config.preview_csv.with_name("preview_skipped.csv"),
+                [*skipped, *detail_failures.values()],
+            )
         elif skipped:
             skipped_all.extend(skipped)
             window_keys.difference_update(ticket.key for ticket, _reason in skipped)
             write_skipped(
                 config.preview_csv.with_name("preview_skipped.csv"),
-                skipped_all,
+                [*skipped_all, *detail_failures.values()],
             )
         if not assignments:
             blocked = processed.intersection(visible_counts)
@@ -829,10 +847,10 @@ async def process_available(
                 window_keys.clear()
                 write_skipped(
                     config.preview_csv.with_name("preview_skipped.csv"),
-                    skipped_all,
+                    [*skipped_all, *detail_failures.values()],
                 )
                 continue
-            return completed, len(skipped)
+            return completed, len(skipped) + len(detail_failures)
         assignees = assignments[0].assignees
         batch = [
             item for item in assignments if item.assignees == assignees
@@ -840,7 +858,7 @@ async def process_available(
         current_overrides = ledger.manual_overrides()
         if getattr(ledger, "dispatch_paused", lambda: False)():
             print("Đang tạm dừng giao tự động; chưa thực hiện lô kế tiếp.")
-            return completed, len(skipped_all)
+            return completed, len(skipped_all) + len(detail_failures)
         if any(
             (item.manual_override and item.ticket.key not in current_overrides)
             or (
@@ -878,7 +896,32 @@ async def process_available(
         print(f"Giao {len(batch)} phiếu cho {', '.join(assignees)}{suffix}...")
         if dashboard.enabled:
             await dashboard.heartbeat("busy")
-        await onebss.assign(batch)
+        try:
+            await onebss.assign(batch)
+        except TicketDetailNotLoadedError as error:
+            # This is a ticket-level preflight failure before the assignment
+            # dialog opens. Keep the row visible for follow-up and continue
+            # with the rest of the queue instead of restarting on this row.
+            failed = batch[0]
+            ledger.discard_uncommitted(
+                [item.ledger_key or item.ticket.key for item in batch]
+            )
+            reason = f"Không thể giao phiếu: {error}"
+            detail_failures[failed.ticket.key] = (failed.ticket, reason)
+            window_keys.discard(failed.ticket.key)
+            print(
+                f"Đưa phiếu {failed.ticket.key} vào Phiếu chưa giao vì "
+                "OneBSS chưa nạp chi tiết; tiếp tục các phiếu khác."
+            )
+            write_skipped(
+                config.preview_csv.with_name("preview_skipped.csv"),
+                [
+                    *skipped_all,
+                    *([] if read_size is not None else skipped),
+                    *detail_failures.values(),
+                ],
+            )
+            continue
         for assignment in batch:
             ledger.mark(assignment, "onebss_saved")
             ledger.mark(assignment, "sms_clicked")
@@ -888,7 +931,10 @@ async def process_available(
         await onebss.refresh_tickets()
         remaining = await onebss.visible_tickets(refresh=False)
         if remember_unassigned:
-            remember_unassigned(remaining)
+            remember_unassigned(
+                remaining,
+                {ticket.key: reason for ticket, reason in detail_failures.values()},
+            )
         if snapshot is not None:
             snapshot = remaining
         _release_completed_occurrences(

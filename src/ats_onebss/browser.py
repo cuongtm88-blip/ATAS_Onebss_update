@@ -195,6 +195,10 @@ class AssignmentPopupError(RuntimeError):
     """A pre-save assignment-dialog failure that is safe to retry once."""
 
 
+class TicketDetailNotLoadedError(RuntimeError):
+    """OneBSS did not load the selected ticket's detail before assignment."""
+
+
 class ReassignmentVerificationError(RuntimeError):
     """A committed reassignment did not survive a fresh OneBSS read."""
 
@@ -1486,13 +1490,17 @@ class OneBSSClient:
     async def _detail_value(self, label: str) -> str:
         """Read an exact field from OneBSS's selected-ticket detail form."""
         assert self.page
+        aliases = {
+            "tên kh": {"tên kh", "tên khách hàng"},
+        }
+        accepted_labels = aliases.get(normalize(label), {normalize(label)})
         rows = self.page.locator("#frmGiaoViecVIP .info-row")
         for index in range(await rows.count()):
             row = rows.nth(index)
             keys = row.locator(".key")
             if not await keys.count() or not await row.is_visible():
                 continue
-            if normalize(await keys.first.inner_text()) != normalize(label):
+            if normalize(await keys.first.inner_text()) not in accepted_labels:
                 continue
             field = row.locator("input")
             if await field.count():
@@ -1712,9 +1720,12 @@ class OneBSSClient:
                 elif requires_detail_project_verification:
                     # Project predicates must use values read from the verified
                     # selected form, never fall back to API/grid/pending data.
-                    # An empty form value is intentionally left empty so CLI
-                    # keeps the ticket pending instead of guessing a project.
                     subscriber_name = await self._detail_value("Tên TB")
+                    # Some OneBSS forms leave customer name blank even though
+                    # the same verified record exposes the customer as Tên TB.
+                    # This fallback is safe because row identity was validated
+                    # and it comes from that row's current detail form.
+                    customer_name = customer_name or subscriber_name
                     notes = await self._detail_value("Ghi chú")
                     labor_address = await self._detail_value("Địa chỉ LĐ")
                     connection_address = ticket.connection_address
@@ -2213,7 +2224,7 @@ class OneBSSClient:
         else:
             await first_row.click()
         if not await self._wait_for_ticket_detail(first_ticket):
-            raise AssignmentPopupError(
+            raise TicketDetailNotLoadedError(
                 f"OneBSS chưa nạp chi tiết phiếu đầu lô {first_ticket.key}; "
                 "đã dừng trước khi mở popup giao việc"
             )

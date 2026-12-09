@@ -1,5 +1,17 @@
 # ATS OneBSS
 
+## Phiên bản Miền Bắc 0.9.114
+
+Sửa lỗi OneBSS không nạp chi tiết phiếu đầu lô: app đưa phiếu đó vào
+`Phiếu chưa giao` kèm lý do, bỏ các bản ghi giao tạm chưa lưu khỏi sổ cục bộ,
+rồi tiếp tục xử lý các phiếu còn lại thay vì tải lại trình duyệt và lặp lại
+cùng lỗi. Menu Telegram `Phiếu chưa giao` tiếp tục hỗ trợ chọn phiếu và lưu
+chỉ định nhân sự vào hàng đợi.
+
+Sửa nhận diện tên khách hàng trên form OneBSS khi nhãn đổi từ `Tên KH` thành
+`Tên khách hàng`. Nếu trường này trống, app chỉ dùng `Tên thuê bao` của cùng
+phiếu sau khi đã xác minh chi tiết phiếu.
+
 ## Phiên bản Miền Bắc 0.9.113
 
 Thêm menu Telegram **Phiếu chưa giao**. Bot hiển thị danh sách theo trang;

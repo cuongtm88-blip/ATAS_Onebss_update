@@ -18,7 +18,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Run tests
         run: |
-          uv sync --extra dev --extra packaging
+          uv sync --python 3.13 --extra dev --extra packaging
           uv run pytest -q
       - name: Build app
         run: ./scripts/build_app.sh

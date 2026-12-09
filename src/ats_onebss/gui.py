@@ -6,11 +6,13 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 import unicodedata
 from dataclasses import replace
@@ -137,6 +139,54 @@ def user_data_root() -> Path:
         base = Path(os.environ.get("LOCALAPPDATA", Path.home()))
         return base / "ATS-OneBSS"
     return Path.home() / ".config" / "ATS-OneBSS"
+
+
+def remote_supervisor_processes(region_key: str) -> list[dict[str, str]]:
+    """Return ATS OneBSS Telegram listeners for a region, without matching this UI."""
+    if sys.platform != "darwin":
+        return []
+    result = subprocess.run(
+        ["/bin/ps", "-axo", "pid=,command="],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    processes: list[dict[str, str]] = []
+    for line in result.stdout.splitlines():
+        parts = line.strip().split(maxsplit=1)
+        if len(parts) != 2 or not parts[0].isdigit():
+            continue
+        pid, command = parts
+        try:
+            argv = shlex.split(command)
+        except ValueError:
+            continue
+        if "--supervisor" not in argv:
+            continue
+        index = argv.index("--supervisor")
+        if index + 1 >= len(argv) or argv[index + 1] != region_key:
+            continue
+        executable = Path(argv[0]).name
+        frozen_listener = executable.startswith("ATS-OneBSS-")
+        source_listener = (
+            "-m" in argv
+            and "ats_onebss.gui_main" in argv
+            and Path(argv[0]).name.startswith(("python", "uv"))
+        )
+        if not (frozen_listener or source_listener):
+            continue
+        version_match = re.search(r"ATS-OneBSS-(\d+\.\d+\.\d+)", executable)
+        version = version_match.group(1) if version_match else "mã nguồn"
+        started = subprocess.run(
+            ["/bin/ps", "-p", pid, "-o", "lstart="],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        ).stdout.strip()
+        processes.append({"pid": pid, "version": version, "started": started})
+    return processes
 
 
 def sync_missing_project_rules(runtime_path: Path, packaged_path: Path) -> Path | None:
@@ -914,6 +964,20 @@ class ATSOneBSSWindow(QMainWindow):
         telegram_buttons.addWidget(self.test_telegram_button)
         telegram_buttons.addWidget(self.telegram_result, 1)
         telegram_layout.addLayout(telegram_buttons)
+        listener_row = QHBoxLayout()
+        listener_row.addWidget(QLabel("Listener điều khiển từ xa:"))
+        self.telegram_listener_status = QLabel("Chưa kiểm tra")
+        self.telegram_listener_status.setWordWrap(True)
+        listener_row.addWidget(self.telegram_listener_status, 1)
+        self.check_telegram_listener_button = QPushButton("Kiểm tra")
+        self.stop_telegram_listener_button = QPushButton("Dừng listener")
+        self.start_telegram_listener_button = QPushButton(
+            f"Chạy bản {__version__}"
+        )
+        listener_row.addWidget(self.check_telegram_listener_button)
+        listener_row.addWidget(self.stop_telegram_listener_button)
+        listener_row.addWidget(self.start_telegram_listener_button)
+        telegram_layout.addLayout(listener_row)
         telegram_layout.addStretch(1)
         self.detail_tabs.addTab(telegram_page, "Telegram")
 
@@ -1012,6 +1076,15 @@ class ATSOneBSSWindow(QMainWindow):
         )
         self.save_telegram_button.clicked.connect(self._save_telegram_settings)
         self.test_telegram_button.clicked.connect(self._test_telegram)
+        self.check_telegram_listener_button.clicked.connect(
+            self._refresh_telegram_listener_status
+        )
+        self.stop_telegram_listener_button.clicked.connect(
+            self._stop_telegram_listener
+        )
+        self.start_telegram_listener_button.clicked.connect(
+            self._start_telegram_listener
+        )
         self.save_onebss_credentials_button.clicked.connect(
             self._save_onebss_credentials
         )
@@ -2105,9 +2178,152 @@ class ATSOneBSSWindow(QMainWindow):
             self.telegram_chat_id,
             self.save_telegram_button,
             self.test_telegram_button,
+            self.check_telegram_listener_button,
+            self.stop_telegram_listener_button,
+            self.start_telegram_listener_button,
         ):
             widget.setEnabled(region.enabled)
         self._ensure_remote_supervisor(region)
+
+    def _refresh_telegram_listener_status(self) -> list[dict[str, str]]:
+        region = self._selected_region()
+        processes: list[dict[str, str]] = []
+        if region and region.enabled:
+            try:
+                processes = remote_supervisor_processes(region.key)
+            except (OSError, subprocess.SubprocessError) as error:
+                self.telegram_listener_status.setText(
+                    f"Không kiểm tra được tiến trình listener: {error}"
+                )
+                self.telegram_listener_status.setStyleSheet("color: #b42318;")
+                self.stop_telegram_listener_button.setEnabled(False)
+                self.start_telegram_listener_button.setEnabled(False)
+                return []
+        if not processes:
+            self.telegram_listener_status.setText("Đang dừng")
+            self.telegram_listener_status.setStyleSheet("color: #607080;")
+        else:
+            details = [
+                f"v{item['version']} · PID {item['pid']}"
+                + (f" · chạy từ {item['started']}" if item["started"] else "")
+                for item in processes
+            ]
+            stale = any(item["version"] != __version__ for item in processes)
+            self.telegram_listener_status.setText(
+                ("Cần khởi động lại: " if stale else "Đang chạy: ")
+                + "; ".join(details)
+            )
+            self.telegram_listener_status.setStyleSheet(
+                "color: #b42318;" if stale else "color: #16794b;"
+            )
+        enabled = bool(region and region.enabled and sys.platform == "darwin")
+        self.stop_telegram_listener_button.setEnabled(enabled and bool(processes))
+        self.start_telegram_listener_button.setEnabled(enabled and not processes)
+        return processes
+
+    def _start_telegram_listener(self) -> None:
+        region = self._selected_region()
+        if not region or not region.enabled or sys.platform != "darwin":
+            return
+        try:
+            processes = remote_supervisor_processes(region.key)
+            if processes:
+                self._refresh_telegram_listener_status()
+                self.telegram_result.setStyleSheet("color: #b42318;")
+                self.telegram_result.setText(
+                    "Listener đang chạy. Hãy dừng listener hiện tại trước khi chạy bản mới."
+                )
+                return
+            values = (
+                self.settings.get("regions", {}).get(region.key, {}).get("telegram", {})
+            )
+            if not values.get("enabled") or not values.get("chat_id"):
+                raise TelegramError("Hãy bật Telegram và lưu Bot Token cùng Chat ID trước.")
+            if not load_bot_token(region.key):
+                raise TelegramError("Không tìm thấy Bot Token trong kho bảo mật.")
+            command = (
+                [sys.executable, "--supervisor", region.key]
+                if getattr(sys, "frozen", False)
+                else [
+                    sys.executable, "-m", "ats_onebss.gui_main",
+                    "--supervisor", region.key,
+                ]
+            )
+            subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+            QTimer.singleShot(1200, self._confirm_telegram_listener_started)
+            self.telegram_result.setStyleSheet("color: #607080;")
+            self.telegram_result.setText(
+                f"Đang khởi động listener phiên bản {__version__}..."
+            )
+        except (OSError, TelegramError, subprocess.SubprocessError) as error:
+            self.telegram_result.setStyleSheet("color: #b42318;")
+            self.telegram_result.setText(f"Không khởi động được listener: {error}")
+
+    def _confirm_telegram_listener_started(self) -> None:
+        processes = self._refresh_telegram_listener_status()
+        current = [item for item in processes if item["version"] == __version__]
+        if current:
+            self.telegram_result.setStyleSheet("color: #16794b;")
+            self.telegram_result.setText(
+                f"Listener phiên bản {__version__} đang chạy (PID {current[0]['pid']})."
+            )
+        else:
+            self.telegram_result.setStyleSheet("color: #b42318;")
+            self.telegram_result.setText(
+                "Chưa xác nhận được listener mới. Kiểm tra log hoặc cấu hình Telegram."
+            )
+
+    def _stop_telegram_listener(self) -> None:
+        region = self._selected_region()
+        if not region or not region.enabled or sys.platform != "darwin":
+            return
+        processes = self._refresh_telegram_listener_status()
+        if not processes:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Dừng Telegram listener?",
+            "Bot sẽ tạm thời không nhận lệnh từ xa. Bạn có thể chạy lại listener "
+            "phiên bản hiện tại ngay trong tab này.",
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        errors: list[str] = []
+        for item in processes:
+            try:
+                os.kill(int(item["pid"]), signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            except (OSError, ValueError) as error:
+                errors.append(f"PID {item['pid']}: {error}")
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            remaining = remote_supervisor_processes(region.key)
+            if not remaining:
+                break
+            time.sleep(0.2)
+        remaining = remote_supervisor_processes(region.key)
+        if remaining:
+            errors.append(
+                "Listener chưa dừng: "
+                + ", ".join(f"PID {item['pid']}" for item in remaining)
+            )
+        self._refresh_telegram_listener_status()
+        if errors:
+            self.telegram_result.setStyleSheet("color: #b42318;")
+            self.telegram_result.setText("; ".join(errors))
+        else:
+            self.telegram_result.setStyleSheet("color: #16794b;")
+            self.telegram_result.setText("Đã dừng Telegram listener.")
 
     def _ensure_remote_supervisor(self, region: Region) -> None:
         if sys.platform != "darwin" or not region.enabled:
@@ -2124,6 +2340,22 @@ class ATSOneBSSWindow(QMainWindow):
                 return
         except TelegramError as error:
             self._append_log(f"Không khởi động được giám sát Telegram: {error}")
+            return
+        try:
+            running = remote_supervisor_processes(region.key)
+        except (OSError, subprocess.SubprocessError) as error:
+            self._append_log(f"Không kiểm tra được listener Telegram: {error}")
+            return
+        if running:
+            self._refresh_telegram_listener_status()
+            versions = ", ".join(
+                f"v{item['version']} (PID {item['pid']})" for item in running
+            )
+            if any(item["version"] != __version__ for item in running):
+                self._append_log(
+                    f"Listener Telegram cũ vẫn đang chạy: {versions}. Dừng listener "
+                    "trong tab Telegram rồi khởi động bản hiện tại."
+                )
             return
         command = (
             [sys.executable, "--supervisor", region.key]
@@ -2143,8 +2375,9 @@ class ATSOneBSSWindow(QMainWindow):
                 close_fds=True,
             )
             self._append_log(
-                f"Đã bật listener Telegram nền cho lệnh /resume ({region.name})."
+                f"Đang khởi động listener Telegram phiên bản {__version__} ({region.name})."
             )
+            QTimer.singleShot(1200, self._confirm_telegram_listener_started)
         except OSError as error:
             self._append_log(f"Không khởi động được giám sát Telegram: {error}")
 

@@ -5,6 +5,30 @@ from pathlib import Path
 import ats_onebss.gui as gui
 
 
+def test_remote_supervisor_detection_reports_version_pid_and_start(monkeypatch):
+    calls = iter([
+        type("Result", (), {
+            "stdout": (
+                "20956 /Applications/ATS-OneBSS-0.9.113.app/Contents/MacOS/"
+                "ATS-OneBSS-0.9.113 --supervisor north\n"
+                "30000 /Applications/ATS-OneBSS-0.9.119.app/Contents/MacOS/"
+                "ATS-OneBSS-0.9.119 --supervisor south\n"
+                "30001 /Applications/ATS-OneBSS-0.9.113.app/Contents/MacOS/"
+                "ATS-OneBSS-0.9.113 --run north\n"
+            )
+        })(),
+        type("Result", (), {"stdout": "Tue Dec  8 13:30:41 2026"})(),
+    ])
+    monkeypatch.setattr(gui.sys, "platform", "darwin")
+    monkeypatch.setattr(gui.subprocess, "run", lambda *args, **kwargs: next(calls))
+
+    assert gui.remote_supervisor_processes("north") == [{
+        "pid": "20956",
+        "version": "0.9.113",
+        "started": "Tue Dec  8 13:30:41 2026",
+    }]
+
+
 def test_worker_command_uses_cli_and_exclusions(monkeypatch):
     monkeypatch.setattr(gui.sys, "frozen", False, raising=False)
 

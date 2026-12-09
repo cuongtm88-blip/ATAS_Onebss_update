@@ -139,6 +139,25 @@ jobs:
                   f"'{command}'" in repr(set_bot_commands.co_consts)
                   for command in ("chay", "dung", "capnhat")
               )
+              listener_status = find_code(gui_module := archive.extract("ats_onebss.gui"), "_refresh_telegram_listener_status")
+              listener_start = find_code(gui_module, "_start_telegram_listener")
+              listener_stop = find_code(gui_module, "_stop_telegram_listener")
+              listener_process_scan = find_code(gui_module, "remote_supervisor_processes")
+              assert listener_status and "remote_supervisor_processes" in listener_status.co_names
+              assert listener_status and "PID" in repr(listener_status.co_consts)
+              assert listener_start and {
+                  "remote_supervisor_processes", "Popen", "_confirm_telegram_listener_started",
+              } <= set(listener_start.co_names)
+              assert listener_start and "__version__" in listener_start.co_names
+              assert listener_stop and {
+                  "remote_supervisor_processes", "SIGTERM", "kill",
+              } <= set(listener_stop.co_names)
+              assert listener_stop and "Dừng Telegram listener?" in listener_stop.co_consts
+              assert listener_process_scan and "--supervisor" in listener_process_scan.co_consts
+              assert all(
+                  contains_constant(gui_module, label)
+                  for label in ("Kiểm tra", "Dừng listener", "Chạy bản ")
+              )
               # PyInstaller stores the entry-point script in the outer CArchive
               # as a marshaled code object, not inside the PYZ package archive.
               gui_main = marshal.loads(carchive.extract("gui_main"))
@@ -427,6 +446,7 @@ jobs:
               print("Verified packaged canonical-service ticket cohort pinning.")
               print("Verified packaged Telegram lookup across assigned/unassigned tickets and status-specific action buttons.")
               print("Verified packaged Telegram remote start/stop and idle-only update request with result reporting.")
+              print("Verified packaged Telegram listener version/status, scoped stop and current-version restart controls.")
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -470,3 +490,4 @@ jobs:
             - Thêm nút/lệnh cập nhật từ Telegram. App chỉ nhận cập nhật khi worker giao phiếu đã dừng, xác minh SHA-256 gói tải xuống và phản hồi tiến độ/kết quả về bot.
             - Phiếu chưa giao giữ lại Tên KH, Tỉnh LĐ và thông tin chi tiết OneBSS qua các lần làm mới; mọi phiếu chờ đều có trạng thái/lý do thay vì để trống.
             - Sửa đồng bộ lịch nghỉ sau khi hủy, OTP Telegram đến trễ và phục hồi trình duyệt khi target OneBSS đóng lúc đăng nhập.
+            - Bổ sung trong tab Telegram các nút kiểm tra phiên bản/PID/thời điểm chạy của listener, dừng listener cũ và khởi chạy listener theo phiên bản app hiện tại; xác minh tiến trình sau mỗi thao tác.

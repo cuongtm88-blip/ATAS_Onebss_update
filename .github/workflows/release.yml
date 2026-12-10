@@ -54,8 +54,7 @@ jobs:
           grep -q 'Cục Tin Học Và Thống Kê Tài Chính' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'TRUYỀN HÌNH CÁP SAIGONTOURIST' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'Dự án TPB_FTI' "$extracted/Contents/Resources/project_rules.toml"
-          grep -q 'CÔNG TY TNHH MTV VIỄN THÔNG QUỐC TẾ FPT' "$extracted/Contents/Resources/project_rules.toml"
-          grep -q 'VIỄN THÔNG QUỐC TẾ FPT' "$extracted/Contents/Resources/project_rules.toml"
+          grep -q 'Viễn Thông Quốc Tế Fpt (triển Khai Cho Tp Bank)' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'allow_assignee_outside_group = true' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'required_service_groups = \["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp"\]' "$extracted/Contents/Resources/project_rules.toml"
           uv run python -c 'from ats_onebss.rules import load_rules; from pathlib import Path; import sys; rules=load_rules(Path(sys.argv[1])); assert len(rules) == 69; print(f"Verified packaged rules: {len(rules)}")' "$extracted/Contents/Resources/assignment_rules.xlsx"
@@ -72,8 +71,7 @@ jobs:
               "Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp"
           ]
           assert set(project["contains"]) == {
-              "CÔNG TY TNHH MTV VIỄN THÔNG QUỐC TẾ FPT",
-              "VIỄN THÔNG QUỐC TẾ FPT",
+              "Viễn Thông Quốc Tế Fpt (triển Khai Cho Tp Bank)"
           }
           hanoi = [route for route in project["routes"] if "Hà Nội" in route["locations"]]
           assert len(hanoi) == 1
@@ -538,5 +536,5 @@ jobs:
             - Phiếu chưa giao giữ lại Tên KH, Tỉnh LĐ và thông tin chi tiết OneBSS qua các lần làm mới; mọi phiếu chờ đều có trạng thái/lý do thay vì để trống.
             - Sửa đồng bộ lịch nghỉ sau khi hủy, OTP Telegram đến trễ và phục hồi trình duyệt khi target OneBSS đóng lúc đăng nhập.
             - Bổ sung trong tab Telegram các nút kiểm tra phiên bản/PID/thời điểm chạy của listener, dừng listener cũ và khởi chạy listener theo phiên bản app hiện tại; xác minh tiến trình sau mỗi thao tác.
-            - Thêm quy tắc dự án TPB_FTI theo Tên KH/Tên khách hàng, chia đều phiếu Hà Nội cho bốn nhân sự dự án; các tỉnh khác giữ tuyến phân công như BCA.
+            - Điều chỉnh nhận diện dự án TPB_FTI: chỉ khớp Tên KH/Tên khách hàng chứa “Viễn Thông Quốc Tế Fpt (triển Khai Cho Tp Bank)”; bỏ các cụm FPT tổng quát để tránh nhận nhầm khách hàng. Giữ nguyên tuyến BCA ngoài Hà Nội và chia đều Hà Nội cho bốn nhân sự dự án; áp dụng cho Fiber, Mega NT, Mega LT, Kênh Thuê Riêng và Internet trực tiếp.
             - Thêm nút Đọc phiếu ở tab Phiếu chưa giao để chủ động tải danh sách giữa hai chu kỳ; thao tác chỉ cập nhật snapshot, không tự giao phiếu.

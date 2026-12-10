@@ -81,7 +81,7 @@ required_service_groups = ["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", 
 # Tên KH có thể được OneBSS gắn nhãn là Tên KH hoặc Tên Khách hàng;
 # bộ đọc chuẩn hóa cả hai nhãn vào trường customer_name.
 match_fields = ["customer_name"]
-contains = ["CÔNG TY TNHH MTV VIỄN THÔNG QUỐC TẾ FPT", "VIỄN THÔNG QUỐC TẾ FPT"]
+contains = ["Viễn Thông Quốc Tế Fpt (triển Khai Cho Tp Bank)"]
 route_field = "labor_address"
 
 [[projects.routes]]

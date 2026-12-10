@@ -86,6 +86,10 @@ def load_project_rules(path: str | Path | None) -> list[ProjectRule]:
                     str(value).strip() for value in route.get("subscriber_prefixes", [])
                     if str(value).strip()
                 ),
+                assignees=tuple(
+                    str(value).strip() for value in route.get("assignees", [])
+                    if str(value).strip()
+                ),
             )
             for route in item.get("routes", [])
         )
@@ -112,7 +116,7 @@ def load_project_rules(path: str | Path | None) -> list[ProjectRule]:
             raise RuleError(
                 f"Quy tắc {name} phải có fixed_assignee hoặc route_field và routes"
             )
-        if any(not route.assignee or not route.locations for route in routes):
+        if any(not route.candidate_assignees or not route.locations for route in routes):
             raise RuleError(f"Quy tắc {name} có tuyến địa bàn chưa đầy đủ")
         # Expand multiple identifying phrases into equivalent rules that share
         # the same project name and routing table. This keeps one authoritative
@@ -189,9 +193,10 @@ def match_project_rule(
                     )
                 )
                 if location_matches and prefix_matches:
+                    candidates = route.candidate_assignees
                     return ProjectMatch(
-                        rule.name if rule.is_project else "", route.assignee,
-                        (route.assignee,), rule.is_project, rule.name,
+                        rule.name if rule.is_project else "", candidates[0],
+                        candidates, rule.is_project, rule.name,
                         rule.allow_assignee_outside_group,
                     )
         shown_value = getattr(ticket, rule.route_field, "")

@@ -273,7 +273,7 @@ async def collect_plan(
     for project in project_rules:
         for name in (
             project.fixed_assignee, *project.fixed_assignees,
-            *(route.assignee for route in project.routes),
+            *(name for route in project.routes for name in route.candidate_assignees),
         ):
             if name:
                 configured_names.setdefault(normalize(name), name)
@@ -1227,9 +1227,10 @@ async def process_reassignment_command(
             for member in rule.members
         }
         allowed_names.update(
-            normalize(route.assignee)
+            normalize(name)
             for project in project_rules
             for route in project.routes
+            for name in route.candidate_assignees
         )
         allowed_names.update(
             normalize(project.fixed_assignee)
@@ -1349,9 +1350,38 @@ async def process_local_reassignment(
     return True
 
 
+async def process_manual_unassigned_read(
+    config: Config, onebss: OneBSSClient, ledger: Ledger,
+) -> bool:
+    """Refresh the review queue on demand without planning or assigning tickets."""
+    if not ledger.claim_unassigned_read():
+        return False
+    try:
+        print("Đang đọc lại danh sách phiếu chưa giao theo yêu cầu...")
+        tickets = await onebss.visible_tickets(refresh=True)
+        rules = load_rules(config.rules_file)
+        project_rules = load_project_rules(config.project_rules_file)
+        tickets = await onebss.enrich_ticket_details(tickets, project_rules, rules)
+        reason = (
+            "Đọc theo yêu cầu thủ công; không tự giao phiếu, "
+            "chờ rà soát hoặc chỉ định người nhận."
+        )
+        ledger.remember_unassigned(tickets, {ticket.key: reason for ticket in tickets})
+        ledger.finish_unassigned_read(count=len(tickets))
+        print(
+            f"Đã đọc {len(tickets)} phiếu chưa giao theo yêu cầu; "
+            "không tự giao phiếu."
+        )
+    except Exception as error:
+        ledger.finish_unassigned_read(error=str(error))
+        print(f"Đọc phiếu chưa giao theo yêu cầu thất bại: {error}")
+    return True
+
+
 async def command_watch(config: Config) -> None:
     ledger = Ledger(config.database)
     ledger.recover_local_reassignments()
+    ledger.recover_unassigned_read()
     dashboard = DashboardClient(config)
     telegram = TelegramNotifier.from_environment()
     interval_seconds = config.poll_interval_minutes * 60
@@ -1413,6 +1443,8 @@ async def command_watch(config: Config) -> None:
                     await onebss.refresh_tickets()
                     processed.clear()
             if await process_local_reassignment(onebss, sheet, ledger):
+                continue
+            if await process_manual_unassigned_read(config, onebss, ledger):
                 continue
             now = asyncio.get_running_loop().time()
             if now >= next_automatic_cycle:

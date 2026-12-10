@@ -40,9 +40,14 @@ class ServiceRule:
 
 @dataclass(frozen=True)
 class ProjectRoute:
-    assignee: str
+    assignee: str = ""
     locations: tuple[str, ...] = ()
     subscriber_prefixes: tuple[str, ...] = ()
+    assignees: tuple[str, ...] = ()
+
+    @property
+    def candidate_assignees(self) -> tuple[str, ...]:
+        return self.assignees or ((self.assignee,) if self.assignee else ())
 
 
 @dataclass(frozen=True)

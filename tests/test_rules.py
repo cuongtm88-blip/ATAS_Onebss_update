@@ -473,6 +473,45 @@ def test_hanoi_radio_television_customer_is_assigned_to_nguyen_hoang_duong():
 
 
 @pytest.mark.parametrize(
+    "customer_name",
+    [
+        "CÔNG TY TNHH MTV VIỄN THÔNG QUỐC TẾ FPT",
+        "VIỄN THÔNG QUỐC TẾ FPT - CHI NHÁNH HÀ NỘI",
+    ],
+)
+def test_tpb_fti_hanoi_is_project_with_four_equal_routing_candidates(customer_name):
+    rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
+    ticket = Ticket(
+        "GD-TPB-FTI", "TB-TPB-FTI", "Fiber",
+        customer_name=customer_name,
+        labor_address="Số 1, Hà Nội",
+    )
+
+    match = match_project_rule(rules, ticket, "Fiber")
+
+    assert match is not None
+    assert match.project_name == "Dự án TPB_FTI"
+    assert match.assignees == (
+        "Vũ Thế Ninh", "Đào Anh Vũ", "Đoàn Hải Hà", "Nguyễn Duy Thành",
+    )
+
+
+def test_tpb_fti_non_hanoi_uses_bca_route_and_excludes_hanoi():
+    rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
+    ticket = Ticket(
+        "GD-TPB-FTI", "TB-TPB-FTI", "Fiber",
+        customer_name="VIỄN THÔNG QUỐC TẾ FPT",
+        labor_address="Tỉnh Nghệ An",
+    )
+
+    match = match_project_rule(rules, ticket, "Fiber")
+
+    assert match is not None
+    assert match.project_name == "Dự án TPB_FTI"
+    assert match.assignee == "Nguyễn Duy Thành"
+
+
+@pytest.mark.parametrize(
     ("address", "assignee"),
     [
         ("Thành phố Hải Phòng", "Vũ Thế Ninh"),

@@ -75,6 +75,36 @@ locations = [
 ]
 
 [[projects]]
+name = "Dự án TPB_FTI"
+priority = 95
+required_service_groups = ["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp"]
+# Tên KH có thể được OneBSS gắn nhãn là Tên KH hoặc Tên Khách hàng;
+# bộ đọc chuẩn hóa cả hai nhãn vào trường customer_name.
+match_fields = ["customer_name"]
+contains = ["CÔNG TY TNHH MTV VIỄN THÔNG QUỐC TẾ FPT", "VIỄN THÔNG QUỐC TẾ FPT"]
+route_field = "labor_address"
+
+[[projects.routes]]
+assignee = "Vũ Thế Ninh"
+locations = ["Thái Nguyên", "Bắc Kạn", "Hải Phòng", "Hải Dương", "Hưng Yên", "Thái Bình", "Điện Biên", "Hà Tĩnh"]
+
+[[projects.routes]]
+assignee = "Đào Anh Vũ"
+locations = ["Ninh Bình", "Nam Định", "Hà Nam", "Bắc Ninh", "Bắc Giang", "TP BG", "Lai Châu"]
+
+[[projects.routes]]
+assignee = "Đoàn Hải Hà"
+locations = ["Sơn La", "Cao Bằng", "Lào Cai", "Yên Bái", "Phú Thọ", "Hòa Bình", "Vĩnh Phúc"]
+
+[[projects.routes]]
+assignee = "Nguyễn Duy Thành"
+locations = ["Tuyên Quang", "Hà Giang", "Quảng Ninh", "Lạng Sơn", "Thanh Hóa", "Nghệ An"]
+
+[[projects.routes]]
+assignees = ["Vũ Thế Ninh", "Đào Anh Vũ", "Đoàn Hải Hà", "Nguyễn Duy Thành"]
+locations = ["Hà Nội"]
+
+[[projects]]
 name = "Quy tắc Tổng Công Ty Truyền Hình Cáp Việt Nam"
 priority = 90
 is_project = false

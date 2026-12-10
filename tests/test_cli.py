@@ -62,6 +62,49 @@ def test_merge_ticket_snapshot_preserves_enriched_fields_and_refreshes_values():
     assert merged.raw["Mã GD"] == "GD1"
 
 
+def test_manual_unassigned_read_refreshes_queue_without_planning_or_assigning(
+    monkeypatch,
+):
+    ticket = Ticket("GD-MANUAL-READ", "TB-MANUAL-READ", "Fiber")
+    calls = []
+
+    class Client:
+        async def visible_tickets(self, *, refresh):
+            calls.append(("read", refresh))
+            return [ticket]
+
+        async def enrich_ticket_details(self, tickets, _projects, _rules):
+            calls.append(("enrich", len(tickets)))
+            return tickets
+
+    class FakeLedger:
+        def claim_unassigned_read(self):
+            calls.append(("claim",))
+            return True
+
+        def remember_unassigned(self, tickets, reasons):
+            calls.append(("remember", [item.key for item in tickets], reasons))
+
+        def finish_unassigned_read(self, *, count=None, error=""):
+            calls.append(("finish", count, error))
+
+    monkeypatch.setattr(cli, "load_rules", lambda _path: [])
+    monkeypatch.setattr(cli, "load_project_rules", lambda _path: [])
+    config = SimpleNamespace(rules_file="rules.xlsx", project_rules_file="projects.toml")
+
+    processed = asyncio.run(cli.process_manual_unassigned_read(
+        config, Client(), FakeLedger(),
+    ))
+
+    assert processed is True
+    assert calls[0] == ("claim",)
+    assert calls[1] == ("read", True)
+    assert calls[2] == ("enrich", 1)
+    assert calls[3][0:2] == ("remember", [ticket.key])
+    assert "không tự giao phiếu" in calls[3][2][ticket.key]
+    assert calls[4] == ("finish", 1, "")
+
+
 def test_open_clients_recovers_from_calendar_target_crash_before_opening_onebss(
     monkeypatch,
 ):

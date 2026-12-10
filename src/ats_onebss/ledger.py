@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import json
 from dataclasses import replace
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -309,6 +310,85 @@ class Ledger:
                     for ticket in tickets
                 ],
             )
+
+    def request_unassigned_read(self) -> bool:
+        """Queue one manual refresh of the current OneBSS unassigned list."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT control_value FROM app_controls WHERE control_key='manual_unassigned_read'"
+            ).fetchone()
+            current = json.loads(row[0]) if row else {}
+            if current.get("status") in {"queued", "reading"}:
+                return False
+            db.execute(
+                """INSERT INTO app_controls (control_key, control_value)
+                   VALUES ('manual_unassigned_read', ?)
+                   ON CONFLICT(control_key) DO UPDATE SET control_value=excluded.control_value""",
+                (json.dumps({"status": "queued", "requested_at": datetime.now(timezone.utc).isoformat()}),),
+            )
+        return True
+
+    def claim_unassigned_read(self) -> bool:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT control_value FROM app_controls WHERE control_key='manual_unassigned_read'"
+            ).fetchone()
+            if not row:
+                return False
+            state = json.loads(row[0])
+            if state.get("status") != "queued":
+                return False
+            state.update(status="reading", started_at=datetime.now(timezone.utc).isoformat())
+            db.execute(
+                "UPDATE app_controls SET control_value=? WHERE control_key='manual_unassigned_read'",
+                (json.dumps(state),),
+            )
+        return True
+
+    def finish_unassigned_read(
+        self, *, count: int | None = None, error: str = ""
+    ) -> None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT control_value FROM app_controls WHERE control_key='manual_unassigned_read'"
+            ).fetchone()
+            state = json.loads(row[0]) if row else {}
+            state.update(
+                status="error" if error else "done",
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                count=count,
+                error=error,
+            )
+            db.execute(
+                """INSERT INTO app_controls (control_key, control_value)
+                   VALUES ('manual_unassigned_read', ?)
+                   ON CONFLICT(control_key) DO UPDATE SET control_value=excluded.control_value""",
+                (json.dumps(state, ensure_ascii=False),),
+            )
+
+    def unassigned_read_status(self) -> dict[str, object]:
+        if not self.path.is_file():
+            return {}
+        with self.connect() as db:
+            try:
+                row = db.execute(
+                    "SELECT control_value FROM app_controls WHERE control_key='manual_unassigned_read'"
+                ).fetchone()
+            except sqlite3.OperationalError:
+                return {}
+        return json.loads(row[0]) if row else {}
+
+    def recover_unassigned_read(self) -> None:
+        """Retry an interrupted manual read after the worker restarts."""
+        state = self.unassigned_read_status()
+        if state.get("status") == "reading":
+            state.update(status="queued", error="")
+            with self.connect() as db:
+                db.execute(
+                    "UPDATE app_controls SET control_value=? WHERE control_key='manual_unassigned_read'",
+                    (json.dumps(state, ensure_ascii=False),),
+                )
 
     def remove_unassigned(self, ticket_key: str) -> None:
         with self.connect() as db:

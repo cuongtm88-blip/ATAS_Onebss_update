@@ -608,6 +608,10 @@ def test_unassigned_snapshot_does_not_rebuild_table_when_unchanged(tmp_path, mon
         def clear(self):
             calls["clear"] += 1
 
+    class FakeStatus:
+        def setText(self, value):
+            calls["status"] = value
+
     class FakeLedger:
         def __init__(self, *_args, **_kwargs):
             pass
@@ -625,9 +629,11 @@ def test_unassigned_snapshot_does_not_rebuild_table_when_unchanged(tmp_path, mon
     window.database_path = database_path
     window._skipped_snapshot = snapshot
     window.skipped_table = FakeTable()
+    window.skipped_status = FakeStatus()
 
     monkeypatch.setattr(gui, "Ledger", FakeLedger)
 
     gui.ATSOneBSSWindow._refresh_skipped_csv(window)
 
     assert calls["clear"] == 0
+    assert "phiếu chưa giao" in calls["status"]

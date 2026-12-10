@@ -53,9 +53,36 @@ jobs:
           grep -q '^read_batch_threshold = 19$' "$extracted/Contents/Resources/config.toml"
           grep -q 'Cục Tin Học Và Thống Kê Tài Chính' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'TRUYỀN HÌNH CÁP SAIGONTOURIST' "$extracted/Contents/Resources/project_rules.toml"
+          grep -q 'Dự án TPB_FTI' "$extracted/Contents/Resources/project_rules.toml"
+          grep -q 'CÔNG TY TNHH MTV VIỄN THÔNG QUỐC TẾ FPT' "$extracted/Contents/Resources/project_rules.toml"
+          grep -q 'VIỄN THÔNG QUỐC TẾ FPT' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'allow_assignee_outside_group = true' "$extracted/Contents/Resources/project_rules.toml"
-          grep -q 'required_service_groups = \["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng"\]' "$extracted/Contents/Resources/project_rules.toml"
+          grep -q 'required_service_groups = \["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp"\]' "$extracted/Contents/Resources/project_rules.toml"
           uv run python -c 'from ats_onebss.rules import load_rules; from pathlib import Path; import sys; rules=load_rules(Path(sys.argv[1])); assert len(rules) == 69; print(f"Verified packaged rules: {len(rules)}")' "$extracted/Contents/Resources/assignment_rules.xlsx"
+          uv run python - "$extracted/Contents/Resources/project_rules.toml" <<'PY'
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          data = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          projects = [p for p in data["projects"] if p["name"] == "Dự án TPB_FTI"]
+          assert len(projects) == 1
+          project = projects[0]
+          assert project["required_service_groups"] == [
+              "Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp"
+          ]
+          assert set(project["contains"]) == {
+              "CÔNG TY TNHH MTV VIỄN THÔNG QUỐC TẾ FPT",
+              "VIỄN THÔNG QUỐC TẾ FPT",
+          }
+          hanoi = [route for route in project["routes"] if "Hà Nội" in route["locations"]]
+          assert len(hanoi) == 1
+          assert hanoi[0]["assignees"] == [
+              "Vũ Thế Ninh", "Đào Anh Vũ", "Đoàn Hải Hà", "Nguyễn Duy Thành"
+          ]
+          assert all("Hà Nội" not in route["locations"] for route in project["routes"] if route is not hanoi[0])
+          print("Verified packaged TPB_FTI customer match, service groups and four-person Hanoi route.")
+          PY
           uv run python - "$extracted" <<'PY'
           from pathlib import Path
           import tempfile
@@ -411,6 +438,25 @@ jobs:
               assert main and "allow_outside_working_hours" in main.co_names
               assert worker_command and "--allow-outside-working-hours" in worker_command.co_consts
               assert gui_load_region and "allow_outside_working_hours" in gui_load_region.co_names
+              manual_read = find_code(cli, "process_manual_unassigned_read")
+              manual_read_button = find_code(gui, "_request_unassigned_read")
+              manual_read_claim = find_code(ledger_module, "claim_unassigned_read")
+              manual_read_queue = find_code(ledger_module, "request_unassigned_read")
+              manual_read_status = find_code(ledger_module, "unassigned_read_status")
+              assert manual_read and {
+                  "visible_tickets", "enrich_ticket_details", "remember_unassigned",
+                  "finish_unassigned_read",
+              } <= set(manual_read.co_names)
+              assert manual_read and any(
+                  isinstance(value, str) and "không tự giao phiếu" in value
+                  for value in manual_read.co_consts
+              )
+              assert watch and "process_manual_unassigned_read" in watch.co_names
+              assert manual_read_button and "request_unassigned_read" in manual_read_button.co_names
+              assert manual_read_queue and "manual_unassigned_read" in repr(manual_read_queue.co_consts)
+              assert manual_read_claim and "manual_unassigned_read" in repr(manual_read_claim.co_consts)
+              assert manual_read_status and "manual_unassigned_read" in repr(manual_read_status.co_consts)
+              assert contains_constant(gui, "Đọc phiếu")
               assert sheet_count_status and "Chưa xác định" in sheet_count_status.co_consts
               assert load_project_rules and 1.2 in load_project_rules.co_consts
               assert append_assignments and "count_status" in repr(append_assignments.co_consts)
@@ -447,6 +493,7 @@ jobs:
               print("Verified packaged Telegram lookup across assigned/unassigned tickets and status-specific action buttons.")
               print("Verified packaged Telegram remote start/stop and idle-only update request with result reporting.")
               print("Verified packaged Telegram listener version/status, scoped stop and current-version restart controls.")
+              print("Verified packaged TPB_FTI project routes and on-demand unassigned-ticket read without auto-assignment.")
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -491,3 +538,5 @@ jobs:
             - Phiếu chưa giao giữ lại Tên KH, Tỉnh LĐ và thông tin chi tiết OneBSS qua các lần làm mới; mọi phiếu chờ đều có trạng thái/lý do thay vì để trống.
             - Sửa đồng bộ lịch nghỉ sau khi hủy, OTP Telegram đến trễ và phục hồi trình duyệt khi target OneBSS đóng lúc đăng nhập.
             - Bổ sung trong tab Telegram các nút kiểm tra phiên bản/PID/thời điểm chạy của listener, dừng listener cũ và khởi chạy listener theo phiên bản app hiện tại; xác minh tiến trình sau mỗi thao tác.
+            - Thêm quy tắc dự án TPB_FTI theo Tên KH/Tên khách hàng, chia đều phiếu Hà Nội cho bốn nhân sự dự án; các tỉnh khác giữ tuyến phân công như BCA.
+            - Thêm nút Đọc phiếu ở tab Phiếu chưa giao để chủ động tải danh sách giữa hai chu kỳ; thao tác chỉ cập nhật snapshot, không tự giao phiếu.

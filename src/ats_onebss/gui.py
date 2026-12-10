@@ -532,7 +532,8 @@ def region_member_names(region: Region) -> tuple[str, ...]:
         for name in project.fixed_assignees:
             add(name)
         for route in project.routes:
-            add(route.assignee)
+            for name in route.candidate_assignees:
+                add(name)
     return tuple(result)
 
 
@@ -834,6 +835,10 @@ class ATSOneBSSWindow(QMainWindow):
         skipped_tools.addWidget(self.skipped_status)
         skipped_tools.addStretch(1)
         self.refresh_skipped_button = QPushButton("Làm mới")
+        self.read_unassigned_button = QPushButton("Đọc phiếu")
+        self.read_unassigned_button.setToolTip(
+            "Đọc lại danh sách Chưa giao trên OneBSS và cập nhật bảng; không tự giao phiếu."
+        )
         self.pause_dispatch_button = QPushButton("Tạm dừng giao")
         self.pause_dispatch_button.setCheckable(True)
         self.pause_dispatch_button.setToolTip(
@@ -841,6 +846,7 @@ class ATSOneBSSWindow(QMainWindow):
         )
         self.open_skipped_button = QPushButton("Mở file CSV")
         skipped_tools.addWidget(self.pause_dispatch_button)
+        skipped_tools.addWidget(self.read_unassigned_button)
         skipped_tools.addWidget(self.refresh_skipped_button)
         skipped_tools.addWidget(self.open_skipped_button)
         skipped_layout.addLayout(skipped_tools)
@@ -1065,6 +1071,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.refresh_skipped_button.clicked.connect(
             lambda: self._refresh_skipped_csv(force=True)
         )
+        self.read_unassigned_button.clicked.connect(self._request_unassigned_read)
         self.pause_dispatch_button.toggled.connect(self._toggle_dispatch_pause)
         self.refresh_assigned_button.clicked.connect(self._refresh_assigned)
         self.reassign_ticket_button.clicked.connect(self._queue_reassignment)
@@ -1756,6 +1763,8 @@ class ATSOneBSSWindow(QMainWindow):
         if self.database_path and self.database_path.is_file():
             try:
                 ledger = Ledger(self.database_path, initialize=False)
+                read_status_reader = getattr(ledger, "unassigned_read_status", None)
+                read_status = read_status_reader() if callable(read_status_reader) else {}
                 records = ledger.unassigned_rows()
                 overrides = ledger.manual_overrides()
                 headers = ["Mã giao dịch", "Mã thuê bao", "Dịch vụ", "Tên thuê bao", "Tên KH", "Tỉnh LĐ", "Lý do", "Đọc lúc", "Chỉ định riêng"]
@@ -1764,7 +1773,17 @@ class ATSOneBSSWindow(QMainWindow):
                     (str(record.get("ticket_key", "")), *map(str, row))
                     for record, row in zip(records, rows, strict=True)
                 )
+                status_text = {
+                    "queued": "Đang chờ đọc",
+                    "reading": "Đang đọc",
+                    "done": f"Đã đọc {read_status.get('count', 0)} phiếu",
+                    "error": f"Lỗi đọc: {read_status.get('error', '')}",
+                }.get(str(read_status.get("status", "")), "")
+                suffix = f" · {status_text}" if status_text else ""
                 if snapshot == getattr(self, "_skipped_snapshot", None):
+                    self.skipped_status.setText(
+                        f"{len(rows)} phiếu chưa giao — danh sách OneBSS hiện tại{suffix}"
+                    )
                     return
                 selected_keys = {
                     item.data(Qt.UserRole)
@@ -1803,7 +1822,9 @@ class ATSOneBSSWindow(QMainWindow):
                         self.skipped_table.selectRow(row_by_key[key])
                 if current_key in row_by_key:
                     self.skipped_table.setCurrentCell(row_by_key[current_key], 0)
-                self.skipped_status.setText(f"{len(rows)} phiếu chưa giao — danh sách OneBSS hiện tại")
+                self.skipped_status.setText(
+                    f"{len(rows)} phiếu chưa giao — danh sách OneBSS hiện tại{suffix}"
+                )
                 self.open_skipped_button.setEnabled(False)
                 self.skipped_csv_stamp = None
                 return
@@ -1872,6 +1893,32 @@ class ATSOneBSSWindow(QMainWindow):
             self.skipped_table.selectRow(0)
         else:
             self.skipped_detail_text.clear()
+
+    def _request_unassigned_read(self) -> None:
+        if (
+            self.process.state() == QProcess.NotRunning
+            or self.process_mode != "run"
+            or not self.database_path
+        ):
+            QMessageBox.information(
+                self, "Cần chạy tự động",
+                "Hãy bật chạy tự động để ứng dụng đọc danh sách từ OneBSS.",
+            )
+            return
+        try:
+            ledger = Ledger(self.database_path, initialize=False)
+            if not ledger.request_unassigned_read():
+                QMessageBox.information(
+                    self, "Đang xử lý", "Yêu cầu đọc phiếu đã nằm trong hàng đợi."
+                )
+                return
+            self._append_log(
+                "Đã đưa yêu cầu Đọc phiếu chưa giao vào hàng đợi; "
+                "tác vụ chỉ cập nhật danh sách, không giao phiếu."
+            )
+            self._refresh_skipped_csv(force=True)
+        except Exception as error:
+            QMessageBox.warning(self, "Không đưa được yêu cầu vào hàng đợi", str(error))
 
     def _selected_skipped_ticket(self) -> tuple[str, str] | None:
         tickets = self._selected_skipped_tickets()
@@ -2697,6 +2744,12 @@ class ATSOneBSSWindow(QMainWindow):
         self.plan_button.setEnabled(enabled_region and idle)
         self.start_button.setEnabled(enabled_region and idle)
         self.stop_button.setEnabled(running)
+        self.read_unassigned_button.setEnabled(
+            running
+            and self.process_mode == "run"
+            and bool(self.database_path)
+            and not self._update_busy
+        )
         self.finish_login_button.setEnabled(
             running and self.process_mode == "login"
         )

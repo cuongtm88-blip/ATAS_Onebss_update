@@ -62,7 +62,7 @@ def test_merge_ticket_snapshot_preserves_enriched_fields_and_refreshes_values():
     assert merged.raw["Mã GD"] == "GD1"
 
 
-def test_manual_unassigned_read_refreshes_queue_without_planning_or_assigning(
+def test_manual_unassigned_read_refreshes_and_evaluates_queue_without_assigning(
     monkeypatch,
 ):
     ticket = Ticket("GD-MANUAL-READ", "TB-MANUAL-READ", "Fiber")
@@ -72,10 +72,6 @@ def test_manual_unassigned_read_refreshes_queue_without_planning_or_assigning(
         async def visible_tickets(self, *, refresh):
             calls.append(("read", refresh))
             return [ticket]
-
-        async def enrich_ticket_details(self, tickets, _projects, _rules):
-            calls.append(("enrich", len(tickets)))
-            return tickets
 
     class FakeLedger:
         def claim_unassigned_read(self):
@@ -88,21 +84,69 @@ def test_manual_unassigned_read_refreshes_queue_without_planning_or_assigning(
         def finish_unassigned_read(self, *, count=None, error=""):
             calls.append(("finish", count, error))
 
-    monkeypatch.setattr(cli, "load_rules", lambda _path: [])
-    monkeypatch.setattr(cli, "load_project_rules", lambda _path: [])
+    async def load_sheet_source(_config, _sheet, _ledger):
+        calls.append(("sheet",))
+        return {}, {}
+
+    def attendance_adjusted_config(value):
+        calls.append(("calendar",))
+        return value
+
+    async def collect_plan(
+        _config, _client, _ledger, *, refresh, sheet_assignees,
+        balance_scores, ticket_snapshot, visible_snapshot,
+    ):
+        calls.append((
+            "plan", refresh, sheet_assignees, balance_scores,
+            ticket_snapshot, visible_snapshot,
+        ))
+        return [], [(ticket, "Thiếu thông tin quy tắc")], {"Fiber": 1}
+
+    monkeypatch.setattr(cli, "load_sheet_source", load_sheet_source)
+    monkeypatch.setattr(cli, "attendance_adjusted_config", attendance_adjusted_config)
+    monkeypatch.setattr(cli, "collect_plan", collect_plan)
     config = SimpleNamespace(rules_file="rules.xlsx", project_rules_file="projects.toml")
 
+    class Sheet:
+        pass
+
     processed = asyncio.run(cli.process_manual_unassigned_read(
-        config, Client(), FakeLedger(),
+        config, Client(), Sheet(), FakeLedger(),
     ))
 
     assert processed is True
     assert calls[0] == ("claim",)
     assert calls[1] == ("read", True)
-    assert calls[2] == ("enrich", 1)
-    assert calls[3][0:2] == ("remember", [ticket.key])
-    assert "không tự giao phiếu" in calls[3][2][ticket.key]
-    assert calls[4] == ("finish", 1, "")
+    assert calls[2] == ("sheet",)
+    assert calls[3] == ("calendar",)
+    assert calls[4] == (
+        "plan", False, {}, {}, [ticket], [ticket],
+    )
+    assert calls[5][0:2] == ("remember", [ticket.key])
+    assert calls[5][2][ticket.key] == "Thiếu thông tin quy tắc"
+    assert calls[6] == ("finish", 1, "")
+
+
+def test_attendance_adjusted_config_applies_monthly_relative_targets(monkeypatch):
+    from dataclasses import replace
+
+    config = replace(
+        cli.load_config("config.toml"), attendance_calendar_file=None,
+        member_target_ratios={"Thành viên A": Decimal("1.00")},
+    )
+    month_key = cli.datetime.now().strftime("%Y-%m")
+    monkeypatch.setenv(
+        cli.MONTHLY_TARGET_RATIOS_ENV,
+        '{"%s":{"Thành viên A":"0.55","Thành viên B":1.25}}' % month_key,
+    )
+
+    updated = cli.attendance_adjusted_config(config)
+
+    assert updated.member_target_ratios == {
+        "Thành viên A": Decimal("0.55"),
+        "Thành viên B": Decimal("1.25"),
+    }
+    assert config.member_target_ratios == {"Thành viên A": Decimal("1.00")}
 
 
 def test_open_clients_recovers_from_calendar_target_crash_before_opening_onebss(

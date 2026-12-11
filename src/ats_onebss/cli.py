@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import json
 import os
 import shutil
 from collections import Counter
@@ -49,6 +50,9 @@ from .rules import (
 from .text import normalize, ticket_identity, unaccent
 from .telegram import TelegramNotifier, wait_for_otp
 from .ingest import IngestApiClient
+
+
+MONTHLY_TARGET_RATIOS_ENV = "ATS_ONEBSS_MONTHLY_MEMBER_TARGET_RATIOS"
 
 
 async def notify_telegram_error(
@@ -487,17 +491,46 @@ async def command_login(config: Config) -> None:
 
 
 def attendance_adjusted_config(config: Config) -> Config:
-    """Apply North leave exclusions and monthly workday targets to a run."""
-    if config.attendance_calendar_file is None:
-        return config
-    calendar = load_calendar(config.attendance_calendar_file)
+    """Apply monthly relative targets, leave availability, and exclusions."""
     now = datetime.now(ZoneInfo(config.timezone))
+    targets = dict(config.member_target_ratios)
+    raw_monthly = os.environ.get(MONTHLY_TARGET_RATIOS_ENV, "")
+    if raw_monthly:
+        try:
+            monthly = json.loads(raw_monthly)
+        except (TypeError, json.JSONDecodeError):
+            monthly = None
+            print("Không đọc được hệ số mục tiêu theo tháng; dùng hệ số trong config.toml.")
+        month_key = now.strftime("%Y-%m")
+        month_values = monthly.get(month_key, {}) if isinstance(monthly, dict) else {}
+        if isinstance(month_values, dict):
+            applied = []
+            for name, value in month_values.items():
+                try:
+                    ratio = Decimal(str(value))
+                    if not ratio.is_finite() or ratio <= 0:
+                        raise ValueError
+                except (ArithmeticError, TypeError, ValueError):
+                    print(f"Bỏ qua hệ số mục tiêu không hợp lệ của {name}: {value!r}.")
+                    continue
+                targets[str(name)] = ratio
+                if ratio != Decimal(1):
+                    applied.append(f"{name} x{ratio:.2f}")
+            if applied:
+                print(
+                    f"Hệ số tải mục tiêu tương đối tháng {now.month}/{now.year}: "
+                    + ", ".join(applied) + "."
+                )
+
+    if config.attendance_calendar_file is None:
+        return replace(config, member_target_ratios=targets)
+
+    calendar = load_calendar(config.attendance_calendar_file)
     rules = load_rules(config.rules_file)
     members = tuple(dict.fromkeys(member.name for rule in rules for member in rule.members))
     availability = monthly_availability_ratios(
         calendar, members, now.year, now.month, now.date(),
     )
-    targets = dict(config.member_target_ratios)
     for name, ratio in availability.items():
         targets[name] = targets.get(name, Decimal(1)) * ratio
     current_leave = members_on_leave(calendar, now)
@@ -756,6 +789,7 @@ async def process_available(
                 ticket.key: "Đang chờ đọc chi tiết và đánh giá quy tắc."
                 for ticket in snapshot
             },
+            preserve_evaluated_reason=True,
         )
     read_size = _queue_read_window_size(config, snapshot or [])
     window_keys: set[str] = set()
@@ -992,6 +1026,7 @@ async def process_available(
             remember_unassigned(
                 remaining,
                 {ticket.key: reason for ticket, reason in detail_failures.values()},
+                preserve_evaluated_reason=True,
             )
         if snapshot is not None:
             snapshot = remaining
@@ -1351,26 +1386,49 @@ async def process_local_reassignment(
 
 
 async def process_manual_unassigned_read(
-    config: Config, onebss: OneBSSClient, ledger: Ledger,
+    config: Config, onebss: OneBSSClient, sheet: GoogleSheetClient, ledger: Ledger,
 ) -> bool:
-    """Refresh the review queue on demand without planning or assigning tickets."""
+    """Re-read and evaluate the queue on demand without assigning tickets."""
     if not ledger.claim_unassigned_read():
         return False
     try:
         print("Đang đọc lại danh sách phiếu chưa giao theo yêu cầu...")
         tickets = await onebss.visible_tickets(refresh=True)
-        rules = load_rules(config.rules_file)
-        project_rules = load_project_rules(config.project_rules_file)
-        tickets = await onebss.enrich_ticket_details(tickets, project_rules, rules)
-        reason = (
-            "Đọc theo yêu cầu thủ công; không tự giao phiếu, "
-            "chờ rà soát hoặc chỉ định người nhận."
+        sheet_assignees, balance_scores = await load_sheet_source(
+            config, sheet, ledger
         )
-        ledger.remember_unassigned(tickets, {ticket.key: reason for ticket in tickets})
+        evaluation_config = attendance_adjusted_config(config)
+        assignments, skipped, _visible_counts = await collect_plan(
+            evaluation_config,
+            onebss,
+            ledger,
+            refresh=False,
+            sheet_assignees=sheet_assignees,
+            balance_scores=balance_scores,
+            ticket_snapshot=tickets,
+            visible_snapshot=tickets,
+        )
+        evaluated: dict[str, Ticket] = {
+            item.ticket.key: item.ticket for item in assignments
+        }
+        evaluated.update({ticket.key: ticket for ticket, _reason in skipped})
+        reasons = {ticket.key: reason for ticket, reason in skipped}
+        for assignment in assignments:
+            reasons[assignment.ticket.key] = (
+                "Đã khớp quy tắc; dự kiến giao cho "
+                f"{', '.join(assignment.assignees)} ở chu kỳ tự động."
+            )
+        for ticket in tickets:
+            evaluated.setdefault(ticket.key, ticket)
+            reasons.setdefault(ticket.key, "Đang chờ đánh giá quy tắc.")
+        ledger.remember_unassigned(
+            list(evaluated.values()), reasons
+        )
         ledger.finish_unassigned_read(count=len(tickets))
         print(
-            f"Đã đọc {len(tickets)} phiếu chưa giao theo yêu cầu; "
-            "không tự giao phiếu."
+            f"Đã đọc lại và đánh giá {len(tickets)} phiếu chưa giao "
+            f"({len(skipped)} phiếu có lý do không giao, "
+            f"{len(assignments)} phiếu khớp quy tắc); không tự giao phiếu."
         )
     except Exception as error:
         ledger.finish_unassigned_read(error=str(error))
@@ -1444,7 +1502,7 @@ async def command_watch(config: Config) -> None:
                     processed.clear()
             if await process_local_reassignment(onebss, sheet, ledger):
                 continue
-            if await process_manual_unassigned_read(config, onebss, ledger):
+            if await process_manual_unassigned_read(config, onebss, sheet, ledger):
                 continue
             now = asyncio.get_running_loop().time()
             if now >= next_automatic_cycle:

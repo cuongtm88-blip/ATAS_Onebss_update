@@ -46,6 +46,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDateEdit,
     QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -105,6 +107,7 @@ from .ingest import INGEST_API_TOKEN_ENV
 
 
 APP_NAME = "ATS OneBSS"
+MONTHLY_TARGET_RATIOS_ENV = "ATS_ONEBSS_MONTHLY_MEMBER_TARGET_RATIOS"
 RESOURCE_FILES = (
     "regions.toml",
     "config.toml",
@@ -565,6 +568,107 @@ class Card(QFrame):
         self.setObjectName("card")
 
 
+class MonthlyTargetRatiosDialog(QDialog):
+    """Edit relative load targets for one calendar month."""
+
+    def __init__(
+        self,
+        members: tuple[str, ...],
+        defaults: dict[str, str],
+        saved: dict[str, dict[str, str]],
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Hệ số tải mục tiêu theo tháng")
+        self.resize(520, 620)
+        self.members = members
+        self.defaults = defaults
+        self.saved = saved
+        self._editors: list[QDoubleSpinBox] = []
+
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Hệ số này là mức tải mục tiêu tương đối của từng nhân sự, "
+            "không phải phần trăm. Ví dụ 1,20 nghĩa là mục tiêu cao hơn "
+            "mức chuẩn; 0,80 nghĩa là thấp hơn. Không cần cộng các hệ số "
+            "thành 100%. Giá trị chỉ áp dụng cho tháng đang chọn."
+        )
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        period = QHBoxLayout()
+        period.addWidget(QLabel("Tháng:"))
+        self.month_combo = QComboBox()
+        for month in range(1, 13):
+            self.month_combo.addItem(f"{month:02d}", month)
+        self.month_combo.setCurrentIndex(datetime.now().month - 1)
+        period.addWidget(self.month_combo)
+        period.addWidget(QLabel("Năm:"))
+        self.year_spin = QSpinBox()
+        self.year_spin.setRange(2020, 2100)
+        self.year_spin.setValue(datetime.now().year)
+        period.addWidget(self.year_spin)
+        period.addStretch(1)
+        layout.addLayout(period)
+
+        self.table = QTableWidget(len(members), 2)
+        self.table.setHorizontalHeaderLabels(["Nhân sự", "Hệ số mục tiêu"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        for row, name in enumerate(members):
+            self.table.setItem(row, 0, QTableWidgetItem(name))
+            editor = QDoubleSpinBox()
+            editor.setRange(0.01, 10.0)
+            editor.setDecimals(2)
+            editor.setSingleStep(0.05)
+            editor.setValue(float(defaults.get(name, "1.00")))
+            editor.setToolTip("Hệ số > 1 tăng mục tiêu tương đối; < 1 giảm mục tiêu.")
+            self.table.setCellWidget(row, 1, editor)
+            self._editors.append(editor)
+        layout.addWidget(self.table, 1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.Save | QDialogButtonBox.Cancel
+        )
+        self.reset_button = buttons.addButton(
+            "Dùng hệ số mặc định", QDialogButtonBox.ResetRole
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.reset_button.clicked.connect(self._reset_defaults)
+        layout.addWidget(buttons)
+        self.month_combo.currentIndexChanged.connect(self._load_month)
+        self.year_spin.valueChanged.connect(self._load_month)
+        self._load_month()
+
+    def _month_key(self) -> str:
+        return f"{self.year_spin.value():04d}-{int(self.month_combo.currentData()):02d}"
+
+    def _load_month(self, *_args) -> None:
+        values = self.saved.get(self._month_key(), {})
+        for name, editor in zip(self.members, self._editors):
+            try:
+                editor.setValue(float(values.get(name, self.defaults.get(name, "1.00"))))
+            except (TypeError, ValueError):
+                editor.setValue(1.0)
+
+    def _reset_defaults(self) -> None:
+        for name, editor in zip(self.members, self._editors):
+            try:
+                editor.setValue(float(self.defaults.get(name, "1.00")))
+            except (TypeError, ValueError):
+                editor.setValue(1.0)
+
+    def values(self) -> dict[str, str]:
+        return {name: f"{editor.value():.2f}" for name, editor in zip(self.members, self._editors)}
+
+    def month_key(self) -> str:
+        return self._month_key()
+
+
 class ATSOneBSSWindow(QMainWindow):
     def __init__(self, runtime_root: Path):
         super().__init__()
@@ -573,6 +677,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.catalog: RegionCatalog = load_app_region_catalog(self.catalog_path)
         self.region_by_index: list[Region] = []
         self.member_names: tuple[str, ...] = ()
+        self.default_member_target_ratios: dict[str, str] = {}
         self.process = QProcess(self)
         self.process_mode = ""
         self._login_ready_to_auto_start = False
@@ -799,6 +904,12 @@ class ATSOneBSSWindow(QMainWindow):
         self.attendance_calendar_button = QPushButton("Lịch nghỉ & ngày làm việc")
         self.attendance_calendar_button.clicked.connect(self._edit_attendance_calendar)
         staff_layout.addWidget(self.attendance_calendar_button)
+        self.member_target_ratios_button = QPushButton("Hệ số tải mục tiêu theo tháng")
+        self.member_target_ratios_button.setToolTip(
+            "Đặt mức tải mục tiêu tương đối riêng cho từng nhân sự theo tháng."
+        )
+        self.member_target_ratios_button.clicked.connect(self._edit_monthly_target_ratios)
+        staff_layout.addWidget(self.member_target_ratios_button)
         splitter.addWidget(staff_card)
 
         detail_card = Card()
@@ -835,6 +946,9 @@ class ATSOneBSSWindow(QMainWindow):
         skipped_tools.addWidget(self.skipped_status)
         skipped_tools.addStretch(1)
         self.refresh_skipped_button = QPushButton("Làm mới")
+        self.refresh_skipped_button.setToolTip(
+            "Đọc lại danh sách từ OneBSS và đánh giá lại lý do; không giao phiếu."
+        )
         self.read_unassigned_button = QPushButton("Đọc phiếu")
         self.read_unassigned_button.setToolTip(
             "Đọc lại danh sách Chưa giao trên OneBSS và cập nhật bảng; không tự giao phiếu."
@@ -1069,7 +1183,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.copy_log_button.clicked.connect(self._copy_log)
         self.open_log_button.clicked.connect(self._open_log_file)
         self.refresh_skipped_button.clicked.connect(
-            lambda: self._refresh_skipped_csv(force=True)
+            self._request_unassigned_read
         )
         self.read_unassigned_button.clicked.connect(self._request_unassigned_read)
         self.pause_dispatch_button.toggled.connect(self._toggle_dispatch_pause)
@@ -1209,6 +1323,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.skipped_csv_stamp = None
         self.database_path = None
         self.attendance_calendar_path = None
+        self.default_member_target_ratios = {}
         self.attendance_calendar_button.setVisible(False)
         default_interval = 15
         saved_outside_hours = (
@@ -1223,6 +1338,10 @@ class ATSOneBSSWindow(QMainWindow):
             try:
                 self.member_names = region_member_names(region)
                 config = load_config(region.config_path)
+                self.default_member_target_ratios = {
+                    name: f"{ratio:.2f}"
+                    for name, ratio in config.member_target_ratios.items()
+                }
                 default_interval = config.poll_interval_minutes
                 self.database_path = config.database
                 self.attendance_calendar_path = config.attendance_calendar_file
@@ -1289,6 +1408,32 @@ class ATSOneBSSWindow(QMainWindow):
                 f"Đã lưu lịch làm việc {region.name}; đang đồng bộ lên Google Sheet..."
             )
             QTimer.singleShot(100, lambda: self._start("calendar-sync"))
+
+    def _edit_monthly_target_ratios(self) -> None:
+        region = self._selected_region()
+        if region is None or not region.enabled:
+            return
+        if self.process.state() != QProcess.NotRunning:
+            QMessageBox.warning(
+                self, "Đang chạy", "Hãy dừng tác vụ trước khi sửa hệ số tải."
+            )
+            return
+        region_settings = self.settings.setdefault("regions", {}).setdefault(
+            region.key, {}
+        )
+        monthly = region_settings.setdefault("monthly_member_target_ratios", {})
+        dialog = MonthlyTargetRatiosDialog(
+            self.member_names,
+            self.default_member_target_ratios,
+            monthly,
+            self,
+        )
+        if dialog.exec() == QDialog.Accepted:
+            monthly[dialog.month_key()] = dialog.values()
+            self._save_settings()
+            self._append_log(
+                f"Đã lưu hệ số tải mục tiêu tương đối cho {dialog.month_key()} ({region.name})."
+            )
 
     def _selected_exclusions(self) -> tuple[str, ...]:
         return tuple(item.text() for item in self.member_list.selectedItems())
@@ -1600,6 +1745,15 @@ class ATSOneBSSWindow(QMainWindow):
                 INGEST_API_TOKEN_ENV, self.ingest_token.text().strip()
             )
         environment.insert("ATS_ONEBSS_REGION_KEY", region.key)
+        monthly_ratios = (
+            self.settings.get("regions", {}).get(region.key, {}).get(
+                "monthly_member_target_ratios", {}
+            )
+        )
+        environment.insert(
+            MONTHLY_TARGET_RATIOS_ENV,
+            json.dumps(monthly_ratios, ensure_ascii=False),
+        )
         self.process.setProcessEnvironment(environment)
         self.process_mode = mode
         self._login_ready_to_auto_start = False
@@ -1913,8 +2067,8 @@ class ATSOneBSSWindow(QMainWindow):
                 )
                 return
             self._append_log(
-                "Đã đưa yêu cầu Đọc phiếu chưa giao vào hàng đợi; "
-                "tác vụ chỉ cập nhật danh sách, không giao phiếu."
+                "Đã đưa yêu cầu đọc lại và đánh giá Phiếu chưa giao vào hàng đợi; "
+                "không giao phiếu."
             )
             self._refresh_skipped_csv(force=True)
         except Exception as error:
@@ -2759,6 +2913,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.attendance_calendar_button.setEnabled(
             enabled_region and idle and self.attendance_calendar_path is not None
         )
+        self.member_target_ratios_button.setEnabled(enabled_region and idle)
         self.cycle_minutes.setEnabled(enabled_region and idle)
         self.update_rules_button.setEnabled(enabled_region and idle)
         self.update_version_button.setEnabled(

@@ -1030,7 +1030,10 @@ class OneBSSClient:
                 await submit.click()
             else:
                 await otp_fields[-1].press("Enter")
-            await self._wait_for_auth_transition(60)
+            # The redesigned OTP page can remain visible while OneBSS processes
+            # the submitted code. Do not treat the still-visible OTP inputs as
+            # a completed transition; wait for the authenticated work screen.
+            await self._wait_for_auth_transition(90, allow_otp=False)
             if not await self.session_is_logged_in():
                 raise OneBSSLoginError("OneBSS không xác nhận đăng nhập thành công.")
         except OneBSSLoginError:
@@ -1068,11 +1071,15 @@ class OneBSSClient:
         )
         return [candidates.nth(index) for index in range(await candidates.count())]
 
-    async def _wait_for_auth_transition(self, timeout_seconds: int) -> None:
+    async def _wait_for_auth_transition(
+        self, timeout_seconds: int, *, allow_otp: bool = True,
+    ) -> None:
         assert self.page
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
-            if await self.session_is_logged_in() or await self._visible_otp_fields():
+            if await self.session_is_logged_in():
+                return
+            if allow_otp and await self._visible_otp_fields():
                 return
             if await self.page.locator('input[type="password"]:visible').count():
                 # Give the page a moment to render its inline credential error.
@@ -1182,6 +1189,12 @@ class OneBSSClient:
         if page is None:
             return False
         try:
+            # OneBSS is a SPA. Its previous work-screen DOM may remain mounted
+            # while the router has already returned to the redesigned login
+            # view; the DOM selector alone is therefore not proof of login.
+            route = page.url.partition("#")[2].split("?", 1)[0].rstrip("/").lower()
+            if route == "/auth/login" or route.startswith("/auth/"):
+                return False
             return (
                 "onebss.vnpt.vn" in page.url
                 and await page.locator("#frmGiaoViecVIP").count() > 0

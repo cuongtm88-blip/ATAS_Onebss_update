@@ -1032,6 +1032,53 @@ def test_detail_enrichment_validates_sale_subscriber_not_construction_code():
     assert enriched[0].labor_address == "Thị xã Sơn Tây, Hà Nội, Việt Nam"
     assert enriched[0].connection_address == ""
     client._technical_value.assert_not_awaited()
+
+
+def test_auth_route_is_not_mistaken_for_logged_in_spa_with_stale_work_dom():
+    class WorkForm:
+        async def count(self):
+            return 1
+
+        async def is_visible(self):
+            return True
+
+    class Page:
+        url = "https://onebss.vnpt.vn/#/auth/login"
+
+        def locator(self, _selector):
+            return WorkForm()
+
+    client = OneBSSClient(SimpleNamespace())
+    client.page = Page()
+
+    assert asyncio.run(client.session_is_logged_in()) is False
+
+
+def test_otp_transition_waits_for_login_even_while_otp_inputs_remain_visible():
+    class Page:
+        wait_for_timeout = AsyncMock()
+
+        def locator(self, _selector):
+            return SimpleNamespace(count=AsyncMock(return_value=0))
+
+    client = OneBSSClient(SimpleNamespace())
+    client.page = Page()
+    login_checks = 0
+
+    async def logged_in_after_processing():
+        nonlocal login_checks
+        login_checks += 1
+        return login_checks >= 3
+
+    async def otp_fields_still_visible():
+        return [object()]
+
+    client.session_is_logged_in = logged_in_after_processing
+    client._visible_otp_fields = otp_fields_still_visible
+
+    asyncio.run(client._wait_for_auth_transition(2, allow_otp=False))
+
+    assert login_checks == 3
     client.page.wait_for_timeout.assert_awaited()
 
 

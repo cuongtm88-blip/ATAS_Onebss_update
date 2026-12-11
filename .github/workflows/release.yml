@@ -6,7 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos:
@@ -442,8 +442,8 @@ jobs:
               manual_read_queue = find_code(ledger_module, "request_unassigned_read")
               manual_read_status = find_code(ledger_module, "unassigned_read_status")
               assert manual_read and {
-                  "visible_tickets", "enrich_ticket_details", "remember_unassigned",
-                  "finish_unassigned_read",
+                  "visible_tickets", "load_sheet_source", "collect_plan",
+                  "remember_unassigned", "finish_unassigned_read",
               } <= set(manual_read.co_names)
               assert manual_read and any(
                   isinstance(value, str) and "không tự giao phiếu" in value
@@ -455,6 +455,22 @@ jobs:
               assert manual_read_claim and "manual_unassigned_read" in repr(manual_read_claim.co_consts)
               assert manual_read_status and "manual_unassigned_read" in repr(manual_read_status.co_consts)
               assert contains_constant(gui, "Đọc phiếu")
+              assert set_bot_commands and "docphieu" in repr(set_bot_commands.co_consts)
+              target_dialog = find_code(gui, "MonthlyTargetRatiosDialog")
+              target_dialog_init = find_code(target_dialog, "__init__") if target_dialog else None
+              target_month_key = find_code(target_dialog, "_month_key") if target_dialog else None
+              edit_target_ratios = find_code(gui, "_edit_monthly_target_ratios")
+              start_worker = find_code(gui, "_start")
+              assert target_dialog_init and "Hệ số tải mục tiêu theo tháng" in target_dialog_init.co_consts
+              assert target_month_key is not None
+              assert edit_target_ratios and {
+                  "monthly_member_target_ratios", "MonthlyTargetRatiosDialog",
+              } <= set(edit_target_ratios.co_consts) | set(edit_target_ratios.co_names)
+              assert edit_target_ratios and "_save_settings" in edit_target_ratios.co_names
+              assert start_worker and "MONTHLY_TARGET_RATIOS_ENV" in start_worker.co_names
+              assert start_worker and "monthly_member_target_ratios" in start_worker.co_consts
+              assert "ATS_ONEBSS_MONTHLY_MEMBER_TARGET_RATIOS" in repr(gui.co_consts)
+              assert "ATS_ONEBSS_MONTHLY_MEMBER_TARGET_RATIOS" in repr(cli.co_consts)
               assert sheet_count_status and "Chưa xác định" in sheet_count_status.co_consts
               assert load_project_rules and 1.2 in load_project_rules.co_consts
               assert append_assignments and "count_status" in repr(append_assignments.co_consts)
@@ -497,44 +513,3 @@ jobs:
         with:
           name: macos-arm64
           path: dist/ATS-OneBSS-macOS-arm64-*.zip
-
-  publish-release:
-    needs: [build-macos]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: release-assets/*
-          body: |
-            - Khắc phục đọc chi tiết OneBSS khi nhãn và ô nhập nằm ở các cột riêng; chuẩn hóa Tên KH/Tên khách hàng và Tên TB/Tên thuê bao. Bổ sung kiểm thử Chromium DOM thật để bắt lỗi markup mà mock trước đây bỏ sót.
-            - Sửa giao phiếu theo lô: kích hoạt và xác minh phiếu đầu tiên để OneBSS nạp ngày giao việc, sau đó tích lại chính xác checkbox của cả lô trước khi mở popup nhân viên.
-            - Bản tiêu chuẩn dành riêng cho Miền Bắc, phát triển từ mã nguồn ATS OneBSS 0.9.41.
-            - Chỉ đóng gói cấu hình, quy tắc và workbook Miền Bắc.
-            - Gói ứng dụng chỉ dành cho macOS Apple Silicon.
-            - Phân loại tỉnh từ Địa chỉ lắp đặt, dự phòng Tỉnh LĐ; đánh dấu Không tính cho phiếu ngoài Miền Bắc.
-            - Áp dụng hệ số điểm dự án 1,2; đồng bộ công thức ngày/tháng và hỗ trợ chỉ định nhiều phiếu chưa giao.
-            - Phục hồi Chromium khi tab Google Sheets crash trong lúc đồng bộ lịch, sau đó tiếp tục mở OneBSS.
-            - Phiếu SMS Brandname có Kiểu lắp đặt “Tạo đơn hàng trả trước” được giao cố định cho Lê Đức Tuấn, không phụ thuộc VIP xử lý.
-            - Sửa thao tác Ghi lại/Gửi SMS không còn timeout khi link nằm ngoài viewport trong popup giao phiếu trên Chromium.
-            - Chỉ định thủ công phiếu chưa giao được ưu tiên trước lịch sử người nhận cũ trên Google Sheet.
-            - Quy tắc TRUYỀN HÌNH CÁP SAIGONTOURIST giao phiếu thuộc Fiber, Mega NT, Mega LT và Kênh Thuê Riêng cho Nguyễn Hoàng Dương, không ghi là dự án.
-            - Mục tiêu tải theo lịch nghỉ chỉ giảm từ ngày nghỉ thực tế; ngày nghỉ tương lai chưa làm giảm mục tiêu.
-            - Sửa xóa lịch nghỉ theo đúng bản ghi gốc khi danh sách đang lọc theo tháng.
-            - Sửa chọn/bỏ chọn dòng phiếu qua API lựa chọn của Syncfusion Grid; xác nhận chỉ số chọn và checkbox hiển thị trước khi giao.
-            - Sửa đồng bộ mức trừ ngày công khi Google Sheets trả số thập phân theo dấu phẩy.
-            - Tab Phiếu chưa giao hiển thị snapshot phiếu OneBSS, hỗ trợ tạm dừng trước lô tiếp theo và chỉ định thủ công.
-            - Thêm tab Phiếu đã giao theo ngày; hỗ trợ giao lại tuần tự trên OneBSS và cập nhật dòng Google Sheet hiện có.
-            - Giữ các phiếu cùng Tên KH, dịch vụ chuẩn ghi Sheet và địa chỉ LĐ vào cùng một người nhận kể cả sau khi khởi động lại app.
-            - Thêm menu Telegram: /resume, tra cứu mã phiếu, yêu cầu giao lại có xác nhận, thêm lịch nghỉ và hủy thao tác. Chỉ Chat ID riêng tư đã cấu hình được phép sử dụng.
-            - Tìm phiếu trên Telegram gộp phiếu đã giao trong sổ app và phiếu chưa giao hiện tại; kết quả phân biệt trạng thái và có nút giao lại/chỉ định đúng theo trạng thái. Đây không phải lịch sử đầy đủ truy vấn trực tiếp trên OneBSS.
-            - Thêm nút/lệnh Telegram bắt đầu hoặc tạm dừng giao tự động từ xa; dừng an toàn tại ranh giới lô đang xử lý.
-            - Thêm nút/lệnh cập nhật từ Telegram. App chỉ nhận cập nhật khi worker giao phiếu đã dừng, xác minh SHA-256 gói tải xuống và phản hồi tiến độ/kết quả về bot.
-            - Phiếu chưa giao giữ lại Tên KH, Tỉnh LĐ và thông tin chi tiết OneBSS qua các lần làm mới; mọi phiếu chờ đều có trạng thái/lý do thay vì để trống.
-            - Sửa đồng bộ lịch nghỉ sau khi hủy, OTP Telegram đến trễ và phục hồi trình duyệt khi target OneBSS đóng lúc đăng nhập.
-            - Bổ sung trong tab Telegram các nút kiểm tra phiên bản/PID/thời điểm chạy của listener, dừng listener cũ và khởi chạy listener theo phiên bản app hiện tại; xác minh tiến trình sau mỗi thao tác.
-            - Điều chỉnh nhận diện dự án TPB_FTI: chỉ khớp Tên KH/Tên khách hàng chứa “Viễn Thông Quốc Tế Fpt (triển Khai Cho Tp Bank)”; bỏ các cụm FPT tổng quát để tránh nhận nhầm khách hàng. Giữ nguyên tuyến BCA ngoài Hà Nội và chia đều Hà Nội cho bốn nhân sự dự án; áp dụng cho Fiber, Mega NT, Mega LT, Kênh Thuê Riêng và Internet trực tiếp.
-            - Thêm nút Đọc phiếu ở tab Phiếu chưa giao để chủ động tải danh sách giữa hai chu kỳ; thao tác chỉ cập nhật snapshot, không tự giao phiếu.

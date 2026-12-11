@@ -223,6 +223,7 @@ def set_bot_commands(token: str) -> None:
         {"command": "giaolai", "description": "Yêu cầu giao lại phiếu"},
         {"command": "nghiphep", "description": "Thêm lịch nghỉ nhân sự"},
         {"command": "chuagiao", "description": "Xem phiếu chưa giao và chỉ định người nhận"},
+        {"command": "docphieu", "description": "Đọc lại danh sách phiếu chưa giao từ OneBSS"},
         {"command": "chay", "description": "Bắt đầu / tiếp tục giao phiếu tự động"},
         {"command": "dung", "description": "Tạm dừng giao phiếu an toàn"},
         {"command": "capnhat", "description": "Kiểm tra và cập nhật phiên bản app"},

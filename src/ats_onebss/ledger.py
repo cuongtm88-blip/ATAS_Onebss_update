@@ -272,7 +272,8 @@ class Ledger:
         return {row[0] for row in rows}
 
     def remember_unassigned(
-        self, tickets: list[Ticket], reasons: dict[str, str] | None = None
+        self, tickets: list[Ticket], reasons: dict[str, str] | None = None,
+        *, preserve_evaluated_reason: bool = False,
     ) -> None:
         """Persist the current OneBSS unassigned snapshot for the review tab."""
         import json
@@ -297,7 +298,14 @@ class Ledger:
                    ON CONFLICT(ticket_key) DO UPDATE SET
                     service=excluded.service, subscriber_name=excluded.subscriber_name,
                     customer_name=excluded.customer_name, labor_province=excluded.labor_province,
-                    snapshot_json=excluded.snapshot_json, reason=excluded.reason,
+                    snapshot_json=excluded.snapshot_json,
+                    reason=CASE
+                        WHEN ? = 1
+                         AND ticket_queue.reason NOT LIKE 'Đang chờ %'
+                         AND excluded.reason LIKE 'Đang chờ %'
+                        THEN ticket_queue.reason
+                        ELSE excluded.reason
+                    END,
                     read_at=excluded.read_at""",
                 [
                     (
@@ -306,6 +314,7 @@ class Ledger:
                         ticket.customer_name, ticket.labor_province,
                         json.dumps(ticket.raw, ensure_ascii=False),
                         reasons.get(ticket.key) or "Đang chờ đánh giá quy tắc.", now,
+                        int(preserve_evaluated_reason),
                     )
                     for ticket in tickets
                 ],

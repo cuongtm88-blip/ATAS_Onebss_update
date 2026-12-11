@@ -29,6 +29,7 @@ MENU_KEYBOARD = {
         [{"text": "🔐 Login"}, {"text": "🔎 Tìm phiếu"}],
         [{"text": "🔁 Giao lại phiếu"}, {"text": "🏖 Thêm nghỉ phép"}],
         [{"text": "🗂 Phiếu chưa giao"}],
+        [{"text": "📖 Đọc phiếu"}],
         [{"text": "▶️ Bắt đầu tự động"}, {"text": "⏸ Dừng tự động"}],
         [{"text": "⬆️ Cập nhật phiên bản"}],
     ],
@@ -65,6 +66,7 @@ def _menu_text() -> str:
         "/giaolai — yêu cầu giao lại phiếu\n"
         "/nghiphep — thêm lịch nghỉ\n"
         "/chuagiao — xem và chỉ định phiếu chưa giao\n"
+        "/docphieu — đọc lại danh sách phiếu chưa giao từ OneBSS\n"
         "/chay — bắt đầu hoặc tiếp tục giao phiếu\n"
         "/dung — tạm dừng giao phiếu an toàn\n"
         "/capnhat — kiểm tra và cài bản mới khi app đang dừng\n"
@@ -308,6 +310,21 @@ def _handle_bot_message(
         state.update(flow="unassigned_list", rows=rows, page=0)
         state["reply_markup"] = _unassigned_page_markup(rows, 0)
         return False, _unassigned_page_text(rows, 0)
+    if normalized in {"📖 đọc phiếu", "/docphieu", "/readtickets"}:
+        state.clear()
+        if not _active_worker(data_root / f"{region_key}-worker-state.json"):
+            return False, "Hãy bật chạy tự động để app đọc danh sách phiếu từ OneBSS."
+        config = load_config(region.config_path)
+        ledger = Ledger(config.database)
+        if not ledger.request_unassigned_read():
+            status = ledger.unassigned_read_status()
+            if status.get("status") == "reading":
+                return False, "App đang đọc và đánh giá danh sách phiếu chưa giao."
+            return False, "Yêu cầu đọc phiếu đã nằm trong hàng đợi; app sẽ xử lý tuần tự."
+        return False, (
+            "Đã đưa yêu cầu đọc lại danh sách Phiếu chưa giao vào hàng đợi. "
+            "App sẽ đọc và đánh giá từ OneBSS, không tự giao phiếu."
+        )
 
     flow = state.get("flow")
     if flow in {"unassigned_list", "unassigned_assignee"}:

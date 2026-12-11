@@ -1,5 +1,17 @@
 import ats_onebss.telegram as telegram
 import ats_onebss.remote as remote
+
+
+def test_reply_menu_groups_unassigned_and_read_tickets_together():
+    rows = remote.MENU_KEYBOARD["keyboard"]
+
+    assert len(rows) == 5
+    assert [button["text"] for button in rows[2]] == [
+        "🗂 Phiếu chưa giao", "📖 Đọc phiếu"
+    ]
+    assert [button["text"] for button in rows[3]] == [
+        "▶️ Bắt đầu tự động", "⏸ Dừng tự động"
+    ]
 from ats_onebss.ledger import Ledger
 from ats_onebss.models import Assignment, Ticket
 from decimal import Decimal

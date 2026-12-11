@@ -28,8 +28,7 @@ MENU_KEYBOARD = {
     "keyboard": [
         [{"text": "🔐 Login"}, {"text": "🔎 Tìm phiếu"}],
         [{"text": "🔁 Giao lại phiếu"}, {"text": "🏖 Thêm nghỉ phép"}],
-        [{"text": "🗂 Phiếu chưa giao"}],
-        [{"text": "📖 Đọc phiếu"}],
+        [{"text": "🗂 Phiếu chưa giao"}, {"text": "📖 Đọc phiếu"}],
         [{"text": "▶️ Bắt đầu tự động"}, {"text": "⏸ Dừng tự động"}],
         [{"text": "⬆️ Cập nhật phiên bản"}],
     ],

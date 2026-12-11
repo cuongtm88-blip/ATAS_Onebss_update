@@ -120,6 +120,17 @@ jobs:
                   archive.extract("ats_onebss.planner"), "plan_assignments"
               )
               remote = archive.extract("ats_onebss.remote")
+              import dis
+              keyboard_list_sizes = [
+                  instruction.arg
+                  for instruction in dis.get_instructions(remote)
+                  if instruction.opname == "BUILD_LIST" and instruction.offset < 210
+              ]
+              assert keyboard_list_sizes == [2, 2, 2, 2, 1, 5], keyboard_list_sizes
+              assert all(
+                  label in remote.co_consts
+                  for label in ("🗂 Phiếu chưa giao", "📖 Đọc phiếu")
+              )
               telegram_module = archive.extract("ats_onebss.telegram")
               ledger_module = archive.extract("ats_onebss.ledger")
               bot_handler = find_code(remote, "_handle_bot_message")
@@ -507,6 +518,7 @@ jobs:
               print("Verified packaged Telegram lookup across assigned/unassigned tickets and status-specific action buttons.")
               print("Verified packaged Telegram remote start/stop and idle-only update request with result reporting.")
               print("Verified packaged Telegram listener version/status, scoped stop and current-version restart controls.")
+              print("Verified packaged Telegram menu groups unassigned/read-ticket controls on one row.")
               print("Verified packaged TPB_FTI project routes and on-demand unassigned-ticket read without auto-assignment.")
           PY
       - uses: actions/upload-artifact@v4

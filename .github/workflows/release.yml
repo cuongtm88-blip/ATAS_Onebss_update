@@ -405,9 +405,11 @@ jobs:
                   isinstance(value, str) and "ticket_queue" in value
                   for value in remember_unassigned.co_consts
               )
-              assert dispatch_paused and any(
+              dispatch_pause_reader = find_code(ledger_module, "_read_dispatch_pause")
+              assert dispatch_paused and "dispatch_pause_status" in dispatch_paused.co_names
+              assert dispatch_pause_reader and any(
                   isinstance(value, str) and "app_controls" in value
-                  for value in dispatch_paused.co_consts
+                  for value in dispatch_pause_reader.co_consts
               )
               assert recover_reassignments and any(
                   isinstance(value, str) and "processing" in value

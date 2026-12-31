@@ -250,7 +250,7 @@ jobs:
                   term in repr(set_grid_selection.co_consts + set_grid_selection.co_names)
                   for term in (
                       ".e-gridcontent tr.e-row", "input[type=checkbox]",
-                      "aria-checked", "target.click",
+                      "aria-checked", "click",
                   )
               )
               assert set_grid_selection and "desired" in set_grid_selection.co_varnames

@@ -62,6 +62,40 @@ def test_ingest_api_payload_uses_exact_field_names_without_status(monkeypatch):
     }
 
 
+def test_ingest_api_payload_marks_reassignment_and_previous_assignee(monkeypatch):
+    request_data = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self):
+            return b'{"ok":true,"invalid":[]}'
+
+    def fake_urlopen(request, timeout, **_kwargs):
+        request_data["body"] = request.data
+        return Response()
+
+    monkeypatch.setattr("ats_onebss.ingest.urlopen", fake_urlopen)
+    client = IngestApiClient("secret-token")
+    asyncio.run(client.push_pending([{
+        "transaction_id": "GD-100",
+        "subscriber_id": "TB-1",
+        "service": "Fiber",
+        "assignee": "Bình",
+        "api_reassignment": "1",
+        "api_previous_assignee": "An",
+    }]))
+
+    ticket, = json.loads(request_data["body"].decode("utf-8"))["tickets"]
+    assert ticket["Người thực hiện"] == "Bình"
+    assert ticket["Loại cập nhật"] == "Giao lại"
+    assert ticket["Người thực hiện trước"] == "An"
+
+
 def test_ingest_outbox_only_contains_confirmed_new_assignments(tmp_path):
     ledger = Ledger(tmp_path / "ledger.db")
     assignment = ledger.stage(Assignment(

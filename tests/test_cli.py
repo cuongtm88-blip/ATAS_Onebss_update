@@ -1,7 +1,7 @@
 import asyncio
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -641,6 +641,121 @@ def test_process_available_skips_ticket_when_detail_does_not_load_and_continues(
     assert "detail timeout" in skipped_csv
 
 
+def test_failed_reassignment_restores_unassigned_filter():
+    ledger = SimpleNamespace(
+        next_reassignment=lambda: {"ledger_key": "key", "previous_assignee": "Cũ",
+                                   "requested_assignee": "Mới", "command_id": 1},
+        current_assignment_record=lambda *_: {
+            "transaction_id": "GD1", "subscriber_id": "TB1", "service": "Fiber",
+            "current_assignee": "Cũ", "ledger_key": "key", "original_assignee": "Cũ"},
+        finish_local_reassignment=Mock(),
+    )
+    client = SimpleNamespace(reassign=AsyncMock(side_effect=RuntimeError("không xác minh")),
+                             ensure_unassigned_filters=AsyncMock(), refresh_tickets=AsyncMock())
+    assert asyncio.run(cli.process_local_reassignment(client, object(), ledger))
+    client.ensure_unassigned_filters.assert_awaited_once()
+    client.refresh_tickets.assert_awaited_once()
+    assert "không xác minh" in ledger.finish_local_reassignment.call_args.args[1]
+
+
+def test_local_reassignment_pushes_updated_assignee_to_ingest_api(tmp_path, monkeypatch):
+    from ats_onebss.ledger import Ledger
+
+    database = tmp_path / "north.db"
+    ledger = Ledger(database)
+    assignment = ledger.stage(cli.Assignment(
+        cli.Ticket("GD-API", "TB-API", "Fiber"),
+        ("An",), Decimal("17"), 3, send_to_api=True,
+    ))
+    ledger.mark(assignment, "onebss_saved")
+    ledger.mark_ingest_keys({assignment.ledger_key})
+    ledger.queue_reassignment(assignment.ledger_key, "An", "Bình")
+
+    sent = []
+
+    class FakeIngest:
+        enabled = True
+
+        async def push_pending(self, rows):
+            sent.extend(rows)
+            return {"invalid": []}
+
+    monkeypatch.setattr(cli, "load_rules", lambda _path: [SimpleNamespace(
+        service="Fiber", sheet_service="Fiber", send_to_api=True,
+    )])
+    monkeypatch.setattr(
+        cli.IngestApiClient, "from_environment", lambda: FakeIngest()
+    )
+    config = SimpleNamespace(rules_file=tmp_path / "rules.xlsx")
+    onebss = SimpleNamespace(
+        reassign=AsyncMock(), ensure_unassigned_filters=AsyncMock(),
+        refresh_tickets=AsyncMock(),
+    )
+    sheet = SimpleNamespace(replace_assignee=AsyncMock())
+
+    assert asyncio.run(cli.process_local_reassignment(onebss, sheet, ledger, config))
+
+    assert len(sent) == 1
+    assert sent[0]["assignee"] == "Bình"
+    assert sent[0]["api_reassignment"] == 1
+    assert sent[0]["api_previous_assignee"] == "An"
+    assert ledger.pending_ingest_rows() == []
+
+
+def test_still_visible_ticket_is_not_reassigned_in_loop(monkeypatch, tmp_path):
+    ticket = Ticket("GD1", "TB1", "Fiber")
+    client = SimpleNamespace(visible_tickets=AsyncMock(return_value=[ticket]),
+                             refresh_tickets=AsyncMock(), assign=AsyncMock())
+    ledger = SimpleNamespace(stage=lambda item: item, mark=Mock(), manual_overrides=lambda: {})
+    async def plan(_config, _client, _ledger, *, completed_keys, **_kwargs):
+        assignments = [] if ticket.key in completed_keys else [
+            cli.Assignment(ticket, ("A",), Decimal(1), 1)]
+        return assignments, [], {ticket.key: 1}
+    monkeypatch.setattr(cli, "collect_plan", plan)
+    monkeypatch.setattr(cli, "attendance_adjusted_config", lambda value: value)
+    monkeypatch.setattr(cli, "sync_pending", AsyncMock())
+    config = SimpleNamespace(excluded_members=(), attendance_calendar_file=None,
+        read_batch_size=None, read_batch_threshold=50, batch_size=20,
+        preview_csv=tmp_path / "preview.csv", error_retry_seconds=1)
+    processed = set()
+    completed, skipped = asyncio.run(cli.process_available(
+        config, client, object(), ledger, SimpleNamespace(enabled=False), processed, {}, {}))
+    assert (completed, skipped) == (1, 1)
+    completed, skipped = asyncio.run(cli.process_available(
+        config, client, object(), ledger, SimpleNamespace(enabled=False), processed, {}, {}))
+    assert (completed, skipped) == (0, 1)
+    assert client.assign.await_count == 1
+    assert "đối soát" in (tmp_path / "preview_skipped.csv").read_text(encoding="utf-8-sig")
+
+
+@pytest.mark.parametrize("confirmed_empty", [True, False, None])
+def test_previously_processed_ticket_only_released_after_verified_empty(
+    monkeypatch, tmp_path, confirmed_empty
+):
+    ticket = Ticket("NAN-LD/01049563", "thm00024f", "Fiber")
+    check = AsyncMock(return_value=confirmed_empty)
+    if confirmed_empty is None:
+        check.side_effect = RuntimeError("chưa tải xong")
+    client = SimpleNamespace(visible_tickets=AsyncMock(return_value=[ticket]),
+        refresh_tickets=AsyncMock(), ensure_unassigned_filters=AsyncMock(),
+        assign=AsyncMock(), confirm_no_assignee=check)
+    ledger = SimpleNamespace(stage=lambda item: item, mark=Mock(), manual_overrides=lambda: {})
+    async def plan(_config, _client, _ledger, *, completed_keys, **_kwargs):
+        assignments = [] if ticket.key in completed_keys else [
+            cli.Assignment(ticket, ("A",), Decimal(1), 1)]
+        return assignments, [], {ticket.key: 1}
+    monkeypatch.setattr(cli, "collect_plan", plan)
+    monkeypatch.setattr(cli, "attendance_adjusted_config", lambda value: value)
+    monkeypatch.setattr(cli, "sync_pending", AsyncMock())
+    config = SimpleNamespace(excluded_members=(), attendance_calendar_file=None,
+        read_batch_size=None, read_batch_threshold=50, batch_size=20,
+        preview_csv=tmp_path / "preview.csv", error_retry_seconds=1)
+    asyncio.run(cli.process_available(config, client, object(), ledger,
+        SimpleNamespace(enabled=False), {ticket.key}, {}, {}))
+    assert client.assign.await_count == (1 if confirmed_empty is True else 0)
+    check.assert_awaited_once_with(ticket)
+
+
 def test_process_available_refreshes_sheet_ratio_before_next_ticket(monkeypatch, tmp_path):
     rule = ServiceRule(3, "Fiber", Decimal(17), "", (
         Member("An", "Nhóm 1", "Chính"), Member("Bình", "Nhóm 1", "Chính")))
@@ -738,7 +853,7 @@ def test_api_outbox_uses_mapped_service_instead_of_unstable_rule_row(monkeypatch
     asyncio.run(cli.sync_pending(config, object(), FakeLedger(), SimpleNamespace(enabled=False)))
 
     assert [row["ticket_key"] for row in sent] == ["fiber"]
-    assert marked == ["fiber"]
+    assert set(marked) == {"old-voice", "fiber"}
 
 
 def test_recover_browser_restarts_context_when_page_reload_fails(monkeypatch):
@@ -1048,3 +1163,50 @@ def test_login_command_uses_saved_credentials_and_telegram_otp(monkeypatch, caps
 
     assert events == ["sheet-open", "onebss-open", ("user", "pass")]
     assert "ATS_ONEBSS_LOGIN_READY=1" in capsys.readouterr().out
+
+
+def test_saved_pause_blocks_consecutive_cycles_until_explicit_resume(tmp_path, monkeypatch, capsys):
+    from ats_onebss.ledger import Ledger
+
+    ledger = Ledger(tmp_path / "north.db")
+    ledger.set_dispatch_paused(True, source="Telegram /dung")
+    config = SimpleNamespace(
+        excluded_members=(), attendance_calendar_file=None,
+    )
+    monkeypatch.setattr(cli, "attendance_adjusted_config", lambda value: value)
+    monkeypatch.setattr(cli, "_queue_read_window_size", lambda *_: None)
+    ticket = SimpleNamespace(key="GD001|TB001")
+    async def visible_tickets(*, refresh):
+        return [ticket]
+
+    class FakeRunLedger:
+        def dispatch_paused(self):
+            return Ledger(ledger.path, initialize=False).dispatch_paused()
+
+    onebss = SimpleNamespace(visible_tickets=visible_tickets)
+    for _ in range(3):
+        assert asyncio.run(cli.process_available(
+            config, onebss, None, FakeRunLedger(), None, set(), {}, {},
+        )) == (0, 0)
+    assert capsys.readouterr().out.count("theo trạng thái đã lưu") == 3
+    ledger.set_dispatch_paused(False, source="Giao diện Phiếu chưa giao")
+    assert not FakeRunLedger().dispatch_paused()
+
+
+def test_manual_read_commit_lock_preserves_queued_request(tmp_path, capsys):
+    import sqlite3
+    from contextlib import closing
+
+    from ats_onebss.ledger import Ledger
+
+    ledger = Ledger(tmp_path / "ledger.db")
+    assert ledger.request_unassigned_read()
+    with closing(sqlite3.connect(ledger.path)) as reader:
+        assert reader.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        reader.execute("BEGIN")
+        reader.execute("SELECT control_value FROM app_controls").fetchall()
+        assert asyncio.run(cli.process_manual_unassigned_read(None, None, None, ledger)) is False
+        assert ledger.unassigned_read_status()["status"] == "queued"
+    assert "SQLite đang bận" in capsys.readouterr().out
+    assert ledger.claim_unassigned_read()
+    assert ledger.unassigned_read_status()["status"] == "reading"

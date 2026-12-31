@@ -207,6 +207,34 @@ def test_dashboard_outbox_and_reassignment_transfer_points(tmp_path):
     assert ledger.scores() == {"Người B": Decimal("17")}
 
 
+def test_api_opted_in_reassignment_requeues_updated_assignee(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db")
+    assignment = ledger.stage(Assignment(
+        Ticket("GD-API", "TB-API", "Fiber"),
+        ("Người A",), Decimal("17"), 4, send_to_api=True,
+    ))
+    ledger.mark(assignment, "onebss_saved")
+    ledger.mark_ingest_keys({assignment.ledger_key})
+
+    ledger.reassign(
+        assignment.ledger_key, "Người A", "Người B", send_to_api=True
+    )
+
+    pending, = ledger.pending_ingest_rows()
+    assert pending["assignee"] == "Người B"
+    assert pending["original_assignee"] == "Người A"
+    assert pending["api_reassignment"] == 1
+    assert pending["api_previous_assignee"] == "Người A"
+    assert pending["ticket_key"] == assignment.ledger_key
+
+    ledger.reassign(
+        assignment.ledger_key, "Người A", "Người C", send_to_api=True
+    )
+    pending, = ledger.pending_ingest_rows()
+    assert pending["assignee"] == "Người C"
+    assert pending["api_previous_assignee"] == "Người B"
+
+
 def test_manual_override_and_project_route_survive_restart_until_assigned(tmp_path):
     path = tmp_path / "ledger.db"
     ledger = Ledger(path)

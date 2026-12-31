@@ -305,7 +305,7 @@ def test_current_percentage_workbook_expands_service_map_and_preserves_api_flags
     workbook = Path(__file__).parents[1] / "Giao phiếu.xlsx"
     rules = load_rules(workbook)
 
-    assert len(rules) == 69
+    assert len(rules) == 73
     sip = match_rule(rules, Ticket("GD1", "TB1", "ISDN 30B+D cáp đồng"))
     assert sip.sheet_service == "SIP"
     assert {member.name: member.target_share for member in sip.members} == {
@@ -472,7 +472,7 @@ def test_hanoi_radio_television_customer_is_assigned_to_nguyen_hoang_duong():
     assert match.assignee == "Nguyễn Hoàng Dương"
 
 
-def test_tpb_fti_hanoi_is_project_with_four_equal_routing_candidates():
+def test_tpb_fti_hanoi_has_ten_rotation_candidates():
     rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
     ticket = Ticket(
         "GD-TPB-FTI", "TB-TPB-FTI", "Fiber",
@@ -484,24 +484,34 @@ def test_tpb_fti_hanoi_is_project_with_four_equal_routing_candidates():
 
     assert match is not None
     assert match.project_name == "Dự án TPB_FTI"
+    assert match.rotation_key == "tpb-fti-hanoi"
     assert match.assignees == (
-        "Vũ Thế Ninh", "Đào Anh Vũ", "Đoàn Hải Hà", "Nguyễn Duy Thành",
+        "Phạm Thị Duyên", "Lý Thị Bích Hằng", "Tạ Lê Hoa", "Vũ Thế Ninh",
+        "Đặng Văn Minh", "Đào Anh Vũ", "Đoàn Hải Hà", "Nguyễn Duy Thành",
+        "Ngô Thị Minh Phương", "Lê Đức Vinh",
     )
 
 
-def test_tpb_fti_non_hanoi_uses_bca_route_and_excludes_hanoi():
+@pytest.mark.parametrize(("province", "assignee"), [
+    ("Hưng Yên", "Đoàn Hải Hà"), ("Hải Phòng", "Đoàn Hải Hà"),
+    ("Bắc Ninh", "Lê Đức Vinh"), ("Bắc Giang", "Lê Đức Vinh"),
+    ("Ninh Bình", "Ngô Thị Minh Phương"), ("Phú Thọ", "Đặng Văn Minh"),
+    ("Quảng Ninh", "Lý Thị Bích Hằng"), ("Nghệ An", "Nguyễn Duy Thành"),
+])
+def test_tpb_fti_provinces_have_fixed_assignees(province, assignee):
     rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
     ticket = Ticket(
         "GD-TPB-FTI", "TB-TPB-FTI", "Fiber",
         customer_name="Viễn Thông Quốc Tế Fpt (triển Khai Cho Tp Bank)",
-        labor_address="Tỉnh Nghệ An",
+        labor_province=province,
     )
 
     match = match_project_rule(rules, ticket, "Fiber")
 
     assert match is not None
     assert match.project_name == "Dự án TPB_FTI"
-    assert match.assignee == "Nguyễn Duy Thành"
+    assert match.assignee == assignee
+    assert not match.rotation_key
 
 
 @pytest.mark.parametrize(
@@ -805,15 +815,17 @@ def test_xo_so_kinh_thiet_thu_do_uses_vietlott_project_routes(address, assignee)
     assert match.assignee == assignee
 
 
-def test_le_duc_vinh_is_not_assigned_to_any_project():
+def test_le_duc_vinh_is_assigned_only_to_tpb_fti():
     rules = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
 
-    assert all(
-        route.assignee != "Lê Đức Vinh"
+    projects_with_vinh = {
+        project.name
         for project in rules
-        for route in project.routes
-    )
-    assert all(project.fixed_assignee != "Lê Đức Vinh" for project in rules)
+        if project.fixed_assignee == "Lê Đức Vinh"
+        or "Lê Đức Vinh" in project.fixed_assignees
+        or any("Lê Đức Vinh" in route.candidate_assignees for route in project.routes)
+    }
+    assert projects_with_vinh == {"Dự án TPB_FTI"}
 
 
 def test_project_falls_back_to_labor_province():

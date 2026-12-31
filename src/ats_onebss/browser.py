@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from playwright.async_api import BrowserContext, Locator, Page, async_playwright
 from openpyxl import load_workbook
 
+from .sheets_api import SheetsApi, ticket_timestamp
 from .calendar_sync import HEADER
 from .config import Config
 from .models import Assignment, ProjectRule, ServiceRule, SheetBalance, SheetBalanceError, Ticket
@@ -118,9 +119,10 @@ class BrowserSession:
                 ) from error
             raise
         self.context.set_default_timeout(self.config.timeout_ms)
-        await self.context.grant_permissions(
-            ["clipboard-read", "clipboard-write"], origin="https://docs.google.com"
-        )
+        if getattr(self.config, "sheet_write_method", "clipboard") == "clipboard":
+            await self.context.grant_permissions(
+                ["clipboard-read", "clipboard-write"], origin="https://docs.google.com"
+            )
         return self
 
     async def __aexit__(self, *_args) -> None:
@@ -160,10 +162,11 @@ class BrowserSession:
                 args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
             )
             self.context.set_default_timeout(self.config.timeout_ms)
-            await self.context.grant_permissions(
-                ["clipboard-read", "clipboard-write"],
-                origin="https://docs.google.com",
-            )
+            if getattr(self.config, "sheet_write_method", "clipboard") == "clipboard":
+                await self.context.grant_permissions(
+                    ["clipboard-read", "clipboard-write"],
+                    origin="https://docs.google.com",
+                )
         except Exception:
             self.context = None
             raise
@@ -514,6 +517,12 @@ def _province_from_address(address: str) -> str:
     return ""
 
 
+def _normalize_detail_subscriber_name(value: str) -> str:
+    # The grid inserts a space before the address label when the form joins
+    # the subscriber name and address. Compare both presentations alike.
+    return re.sub(r"(?<=\S) ?đ/c:", " đ/c:", normalize(value))
+
+
 async def _row_matches_ticket(row: Locator, ticket: Ticket) -> bool:
     """Validate the selected row using the complete sale-ticket identity."""
     transaction_id = normalize(ticket.transaction_id)
@@ -593,61 +602,87 @@ async def _click_dialog_action(dialog: Locator, label: str) -> None:
 
 
 async def _set_grid_row_selection(grid: Locator, row_indexes: list[int]) -> None:
-    """Set EJ2 Grid selection through its API and verify model plus rendered UI."""
-    expected = sorted(set(row_indexes))
-    await grid.evaluate(
-        """(element, indexes) => {
-            const instance = (element.ej2_instances || []).find(item =>
-                typeof item.clearRowSelection === 'function' &&
-                typeof item.selectRows === 'function' &&
-                typeof item.getSelectedRowIndexes === 'function'
-            );
-            if (!instance) throw new Error('Syncfusion Grid selection API is unavailable');
-            instance.clearRowSelection();
-            if (indexes.length) instance.selectRows(indexes);
-        }""",
-        expected,
-    )
+    """Use the rendered OneBSS checkboxes, including the page's click handlers."""
+    expected = set(row_indexes)
+    checkbox_rows_js = """element => Array.from(
+        element.querySelectorAll('.e-gridcontent tr.e-row')
+    ).flatMap(row => {
+        const body = row.closest('tbody');
+        if (!body) return [];
+        const index = Array.from(body.querySelectorAll(':scope > tr.e-row')).indexOf(row);
+        // OneBSS renders this frozen column with an open shadow root on a span.
+        // A query scoped to the row cannot see the native checkbox inside it.
+        const host = row.querySelector('td.column-check-selected > span');
+        const shadowInput = host?.shadowRoot?.querySelector('input[type=checkbox]');
+        if (shadowInput) {
+            const aria = shadowInput.getAttribute('aria-checked');
+            return [{index, checked: aria === null ? shadowInput.checked : aria === 'true',
+                target: shadowInput}];
+        }
+        const input = row.querySelector('input[type=checkbox]');
+        const control = row.querySelector('[role=checkbox]');
+        if (!input && !control) return [];
+        const visual = row.querySelector('.e-checkbox-wrapper .e-frame');
+        const target = visual || input?.labels?.[0] || input?.closest('label') || control || input;
+        const aria = control?.getAttribute('aria-checked');
+        const checked = aria === 'true' || aria === 'false' ? aria === 'true' : !!input?.checked;
+        return [{index, checked, target}];
+    })"""
+    overlay = grid.page.locator(".overlay-common.show:visible").first
+    clicked: set[tuple[int, bool]] = set()
+    while True:
+        await overlay.wait_for(state="hidden", timeout=8_000)
+        state = await grid.evaluate(
+            """element => ({
+                hasRows: !!element.querySelector('.e-gridcontent tr.e-row'),
+                boxes: (CHECKBOX_ROWS)(element).map(({index, checked}) => ({index, checked}))
+            })""".replace("CHECKBOX_ROWS", checkbox_rows_js)
+        )
+        available = {box["index"] for box in state["boxes"]}
+        if (
+            len(available) != len(state["boxes"])
+            or (state["hasRows"] and not available)
+            or not expected.issubset(available)
+        ):
+            raise AssignmentPopupError("Không xác định được checkbox tương ứng của các phiếu OneBSS")
+        checked = {box["index"] for box in state["boxes"] if box["checked"]}
+        if checked == expected:
+            return
 
-    deadline = asyncio.get_running_loop().time() + 5
-    state = None
-    while asyncio.get_running_loop().time() < deadline:
-        try:
-            state = await grid.evaluate(
-                """element => {
-                    const instance = (element.ej2_instances || []).find(item =>
-                        typeof item.getSelectedRowIndexes === 'function'
-                    );
-                    if (!instance) return null;
-                    const selected = instance.getSelectedRowIndexes().slice().sort((a, b) => a - b);
-                    const checked = Array.from(
-                        element.querySelectorAll('.e-gridcontent tr.e-row')
-                    ).flatMap((row, index) => {
-                        const input = row.querySelector('input.e-checkselect');
-                        return input && input.checked ? [index] : [];
-                    });
-                    return {selected, checked};
-                }"""
+        # Clear extra selections first, then tick the requested rows one at a
+        # time. Each native click can reload the detail panel and replace rows.
+        unwanted = checked - expected
+        index = min(unwanted or (expected - checked))
+        desired = index in expected
+        if (index, desired) in clicked:
+            raise AssignmentPopupError(
+                f"Checkbox OneBSS chưa khớp lô: cần {sorted(expected)}, đang chọn {sorted(checked)}"
             )
-            if state and state["selected"] == expected and state["checked"] == expected:
-                return
-        except Exception:
-            # Syncfusion can replace grid rows while applying a selection.
-            pass
-        await asyncio.sleep(0.1)
-
-    raise RuntimeError(
-        "OneBSS không cập nhật lựa chọn dòng "
-        f"(mong muốn: {expected}, thực tế: {state or 'không đọc được trạng thái'})"
-    )
+        handle = await grid.evaluate_handle(
+            """(element, {index, desired}) =>
+                (CHECKBOX_ROWS)(element).find(row =>
+                    row.index === index && row.checked !== desired
+                )?.target || null""".replace("CHECKBOX_ROWS", checkbox_rows_js),
+            {"index": index, "desired": desired},
+        )
+        try:
+            target = handle.as_element()
+            if target is None:
+                raise AssignmentPopupError(f"Checkbox dòng {index + 1} đã đổi trước khi bấm")
+            await target.click(timeout=5_000)
+            clicked.add((index, desired))
+        finally:
+            await handle.dispose()
+        # Give OneBSS a chance to mount its loading overlay before the next click.
+        await grid.page.wait_for_timeout(250)
 
 
 async def _visible_grid_row_index(row: Locator) -> int:
     """Return a row's zero-based index in the current EJ2 Grid page."""
     index = await row.evaluate(
         """row => {
-            const content = row.closest('.e-gridcontent');
-            return content ? Array.from(content.querySelectorAll('tr.e-row')).indexOf(row) : -1;
+            const body = row.closest('.e-gridcontent tbody');
+            return body ? Array.from(body.querySelectorAll(':scope > tr.e-row')).indexOf(row) : -1;
         }"""
     )
     if index < 0:
@@ -898,13 +933,75 @@ async def _assigned_row_snapshot(rows: Locator) -> list[dict[str, object]]:
     absent and add the new employee without deleting the old one.
     """
     return await rows.evaluate_all(
-        """elements => elements.map((element, index) => ({
-            index,
-            text: element.textContent || '',
-            visible: !!(element.offsetWidth || element.offsetHeight ||
-                        element.getClientRects().length)
-        }))"""
+        """elements => elements.map((element, index) => {
+            // Syncfusion can put the employee name in a group caption instead
+            // of the data row. Find only the nearest preceding caption in the
+            // same tbody; do not borrow another employee's caption.
+            let sibling = element.previousElementSibling;
+            let caption = '';
+            while (sibling) {
+                if (sibling.matches('tr.e-groupcaptionrow, tr.e-captionrow')) {
+                    caption = sibling.textContent || '';
+                    break;
+                }
+                sibling = sibling.previousElementSibling;
+            }
+            return {
+                index,
+                text: (element.textContent || '') + ' ' + caption,
+                visible: !!(element.offsetWidth || element.offsetHeight ||
+                            element.getClientRects().length)
+            };
+        })"""
     )
+
+
+async def _wait_assigned_grid_ready(grid: Locator, timeout_ms: int) -> None:
+    """Require a rendered empty marker or data rows, stable after loading."""
+    deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
+    stable_since = None
+    previous = None
+    while asyncio.get_running_loop().time() < deadline:
+        state = await grid.evaluate("""grid => {
+            const content = grid.querySelector('.e-gridcontent');
+            const visible = el => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+            const busy = [...grid.querySelectorAll('.e-spinner-pane, .e-loading, .e-maskrow')]
+                .some(el => visible(el) && getComputedStyle(el).visibility !== 'hidden'
+                    && getComputedStyle(el).display !== 'none');
+            const overlay = [...document.querySelectorAll('.overlay-common.show')]
+                .some(el => visible(el) && getComputedStyle(el).visibility !== 'hidden'
+                    && getComputedStyle(el).display !== 'none');
+            const instance = (grid.ej2_instances || [])[0];
+            const paging = instance && instance.pageSettings;
+            // Do not infer absence from the first page of a multi-page grid.
+            const incomplete = !!(instance && instance.allowPaging && paging &&
+                Number(paging.totalRecordsCount) > Number(paging.pageSize));
+            const rows = content ? [...content.querySelectorAll('tr.e-row')] : [];
+            const empty = content && content.querySelector('tr.e-emptyrow, .e-emptyrow');
+            const captions = content ? [...content.querySelectorAll('tr.e-groupcaptionrow, tr.e-captionrow')] : [];
+            // A collapsed group can hide an assigned employee. Never treat it
+            // as absent, even if another group or an empty marker is visible.
+            if (captions.some(caption => {
+                if (caption.querySelector('.e-recordplusexpand')) return true;
+                let next = caption.nextElementSibling;
+                while (next && !next.matches('tr.e-groupcaptionrow, tr.e-captionrow')) {
+                    if (next.matches('tr.e-row')) return false;
+                    next = next.nextElementSibling;
+                }
+                return true;
+            })) return null;
+            if (busy || overlay || incomplete || (!rows.length && !empty)) return null;
+            return JSON.stringify({rows: rows.map(row => row.textContent),
+                captions: captions.map(row => row.textContent), empty: !!empty});
+        }""")
+        now = asyncio.get_running_loop().time()
+        if state is not None and state == previous:
+            if stable_since is not None and now - stable_since >= 1:
+                return
+        else:
+            previous, stable_since = state, now if state is not None else None
+        await asyncio.sleep(0.25)
+    raise RuntimeError("OneBSS chưa xác nhận tải xong danh sách nhân viên đã giao")
 
 
 async def _assigned_row_with_name(
@@ -936,6 +1033,7 @@ class OneBSSClient:
         self.session = session
         self.page: Page | None = None
         self._ticket_details: dict[str, tuple[str, str, str, str, str, str, str, str]] = {}
+        self._ticket_occurrence_hints: dict[str, int] = {}
         self._ticket_response_payload: object = None
         self._page_size = 500
         self._page_size_announced = False
@@ -1416,7 +1514,7 @@ class OneBSSClient:
             "subscriber_id": {"mã thuê bao bán"},
             "service": {"dịch vụ"},
             "service_type": {"loại hình"},
-            "contract_type": {"loại hđ"},
+            "contract_type": {"loại hđ", "loại hợp đồng"},
             "installation_type": {"kiểu lắp đặt", "kiểu lđ"},
             "channel_type": {"loại kênh"},
             "vip_status": {"vip xử lý"},
@@ -1433,23 +1531,23 @@ class OneBSSClient:
                 }))"""
             )
             cells = [cell["text"] for cell in cell_data]
-            # Syncfusion adds a leading checkbox cell that has no .e-headertext.
-            offset = 1 if len(cells) == len(headers) + 1 else 0
+            aria_headers = [
+                normalize(cell["label"]).partition("column header ")[2]
+                for cell in cell_data
+            ]
+            # Frozen columns split the row across tables. In that layout DOM
+            # positions cannot be used to fill gaps in the column labels.
+            positional = not any(aria_headers) and len(cells) - len(headers) in (0, 1)
+            offset = len(cells) - len(headers) if positional else 0
             record: dict[str, str] = {}
             raw: dict[str, str] = {}
             for index, value in enumerate(cells):
                 header_index = index - offset
-                header = ""
-                aria_header = normalize(cell_data[index]["label"])
-                # Syncfusion exposes the real column name in aria-label even
-                # when horizontal virtualization splits or hides that column.
-                for names in aliases.values():
-                    match = next((name for name in names if name in aria_header), None)
-                    if match:
-                        header = match
-                        break
-                if not header and 0 <= header_index < len(headers):
+                header = aria_headers[index]
+                if positional and 0 <= header_index < len(headers):
                     header = headers[header_index]
+                if not header:
+                    continue
                 raw[header] = value.strip()
                 for key, names in aliases.items():
                     if header in names:
@@ -1458,6 +1556,7 @@ class OneBSSClient:
             # code. The transaction id is sufficient to identify them.
             if record.get("transaction_id"):
                 record.setdefault("subscriber_id", "")
+                record.setdefault("service", "")
                 ticket = Ticket(raw=raw, **record)
                 contract_type = _contract_type_from_api(
                     self._ticket_response_payload, ticket
@@ -1494,10 +1593,16 @@ class OneBSSClient:
     async def _ticket_row(self, ticket: Ticket) -> Locator:
         grid = await self._main_grid()
         rows = grid.locator(".e-gridcontent tr.e-row")
+        matching_rows: list[Locator] = []
         for index in range(await rows.count()):
             row = rows.nth(index)
             if await _row_matches_ticket(row, ticket):
-                return row
+                matching_rows.append(row)
+        if matching_rows:
+            occurrence = self._ticket_occurrence_hints.get(ticket.key, 0)
+            if occurrence < len(matching_rows):
+                return matching_rows[occurrence]
+            return matching_rows[0]
         raise RuntimeError(f"Không còn thấy phiếu {ticket.key} trên trang")
 
     async def _detail_value(self, label: str) -> str:
@@ -1628,7 +1733,9 @@ class OneBSSClient:
             pass
         return ""
 
-    async def _wait_for_ticket_detail(self, ticket: Ticket) -> bool:
+    async def _wait_for_ticket_detail(
+        self, ticket: Ticket, *, diagnose: bool = False
+    ) -> bool:
         """Wait until the detail form has caught up with the selected grid row."""
         assert self.page
         # Selecting a row starts an asynchronous OneBSS request. The form can
@@ -1643,24 +1750,39 @@ class OneBSSClient:
                     })""",
                 timeout=8_000,
             )
-        except Exception:
+        except Exception as exc:
+            if diagnose:
+                print(
+                    f"Chẩn đoán chi tiết OneBSS [v5] {ticket.key!r}: "
+                    f"không xác nhận được lớp Đang nạp đã đóng ({type(exc).__name__})."
+                )
             return False
 
         expected_transaction = normalize(ticket.transaction_id)
-        expected_subscriber_name = normalize(ticket.subscriber_name)
+        expected_subscriber_name = _normalize_detail_subscriber_name(ticket.subscriber_name)
         deadline = asyncio.get_running_loop().time() + 8
+        shown_transaction = shown_subscriber_name = ""
         while asyncio.get_running_loop().time() < deadline:
-            shown_transaction = normalize(await self._detail_value("Mã GD bán"))
-            shown_subscriber_name = normalize(await self._detail_value("Tên TB"))
+            shown_transaction = await self._detail_value("Mã GD bán")
+            shown_subscriber_name = await self._detail_value("Tên TB")
             if (
-                shown_transaction == expected_transaction
+                normalize(shown_transaction) == expected_transaction
                 and (
                     not expected_subscriber_name
-                    or shown_subscriber_name == expected_subscriber_name
+                    or _normalize_detail_subscriber_name(shown_subscriber_name)
+                    == expected_subscriber_name
                 )
             ):
                 return True
             await self.page.wait_for_timeout(250)
+        if diagnose:
+            print(
+                f"Chẩn đoán chi tiết OneBSS [v5] {ticket.key!r}: "
+                f"hết thời gian xác minh form. Mã GD bán mong đợi "
+                f"{ticket.transaction_id!r}, đọc được {shown_transaction[:100]!r}. "
+                f"Tên thuê bao mong đợi {ticket.subscriber_name[:200]!r}, "
+                f"đọc được {shown_subscriber_name[:200]!r}."
+            )
         return False
 
     async def _activate_ticket_detail(self, ticket: Ticket) -> str | None:
@@ -1826,11 +1948,7 @@ class OneBSSClient:
                 and not needs_channel
                 and not needs_connection_reference
             ):
-                # On this OneBSS screen Tên thuê bao is the grid rendering of
-                # the detail field Tên KH. Avoid reopening every unrelated row.
-                enriched.append(ticket if ticket.customer_name else replace(
-                    ticket, customer_name=ticket.subscriber_name
-                ))
+                enriched.append(ticket)
                 continue
             cached = self._ticket_details.get(ticket.key)
             if cached is None:
@@ -1840,8 +1958,15 @@ class OneBSSClient:
                 # asynchronously. Confirm the form itself before trusting any
                 # project fields; a non-empty Tên KH alone may be stale.
                 row_matches = await _row_matches_ticket(row, ticket)
+                if requires_detail_project_verification and not row_matches:
+                    print(
+                        f"Chẩn đoán chi tiết OneBSS [v5] {ticket.key!r}: "
+                        "dòng danh sách không còn khớp Mã GD bán và Mã thuê bao bán sau khi bấm."
+                    )
                 details_match = (
-                    row_matches and await self._wait_for_ticket_detail(ticket)
+                    row_matches and await self._wait_for_ticket_detail(
+                        ticket, diagnose=requires_detail_project_verification
+                    )
                 )
                 customer_name = ""
                 subscriber_name = ""
@@ -1864,6 +1989,12 @@ class OneBSSClient:
                         if customer_name:
                             break
                         await self.page.wait_for_timeout(300)
+                    if requires_detail_project_verification and not customer_name:
+                        print(
+                            f"Chẩn đoán chi tiết OneBSS [v5] {ticket.key!r}: "
+                            "đã xác minh đúng form, nhưng ô Tên khách hàng vẫn trống "
+                            "sau 6 giây đọc lại."
+                        )
                 # A customer name from the grid/API/pending-project cache is
                 # not authoritative when the selected row could not be
                 # validated. In particular, never let it trigger a project
@@ -1878,11 +2009,6 @@ class OneBSSClient:
                     # Project predicates must use values read from the verified
                     # selected form, never fall back to API/grid/pending data.
                     subscriber_name = await self._detail_value("Tên TB")
-                    # Some OneBSS forms leave customer name blank even though
-                    # the same verified record exposes the customer as Tên TB.
-                    # This fallback is safe because row identity was validated
-                    # and it comes from that row's current detail form.
-                    customer_name = customer_name or subscriber_name
                     notes = await self._detail_value("Ghi chú")
                     labor_address = await self._detail_value("Địa chỉ LĐ")
                     connection_address = ticket.connection_address
@@ -1924,7 +2050,7 @@ class OneBSSClient:
                     labor_province,
                     channel_type,
                 )
-                if not (requires_detail_project_verification and not details_match):
+                if not requires_detail_project_verification or (details_match and customer_name):
                     self._ticket_details[ticket.key] = cached
             (
                 customer_name,
@@ -1978,15 +2104,19 @@ class OneBSSClient:
 
     async def assign(self, assignments: list[Assignment]) -> None:
         """Assign a batch, reopening the popup once if its Vue state is broken."""
-        for popup_attempt in range(2):
-            try:
-                await self._assign_once(assignments)
-                return
-            except AssignmentPopupError:
-                await _close_assignment_dialogs(self.page)
-                if popup_attempt:
-                    raise
-                await self.page.wait_for_timeout(500)
+        try:
+            for popup_attempt in range(2):
+                try:
+                    await self._assign_once(assignments)
+                    return
+                except AssignmentPopupError:
+                    await _close_assignment_dialogs(self.page)
+                    if popup_attempt:
+                        raise
+                    await self.page.wait_for_timeout(500)
+        finally:
+            for assignment in assignments:
+                self._ticket_occurrence_hints.pop(assignment.ticket.key, None)
 
     async def _select_single_assignee(self, assignee: str) -> Locator:
         """Select one employee and commit the configured task in the open popup."""
@@ -2091,11 +2221,97 @@ class OneBSSClient:
             await self.page.wait_for_timeout(700)
         return await self._ticket_row(ticket)
 
+    async def confirm_no_assignee(self, ticket: Ticket) -> bool:
+        """Find an unassigned occurrence among OneBSS rows sharing one ticket key."""
+        assert self.page
+        try:
+            await _close_assignment_dialogs(self.page)
+            await self.ensure_assignment_filters("Tất cả")
+            await self.clear_main_grid_filters()
+            await self.refresh_tickets()
+            await self._filter_main_grid_ticket(ticket)
+            grid = await self._main_grid()
+            action = await _visible(self.page.locator(
+                "#frmGiaoViecVIP .list-actions-top a", has_text="Giao việc"
+            ))
+            grid = await self._main_grid()
+            rows = grid.locator(".e-gridcontent tr.e-row")
+            matching_indexes = []
+            for index in range(await rows.count()):
+                if await _row_matches_ticket(rows.nth(index), ticket):
+                    matching_indexes.append(index)
+            if not matching_indexes:
+                raise RuntimeError(f"Không còn thấy phiếu {ticket.key} trên OneBSS")
+
+            uncertain = False
+            for occurrence, row_index in enumerate(matching_indexes):
+                grid = await self._main_grid()
+                await _set_grid_row_selection(grid, [])
+                rows = grid.locator(".e-gridcontent tr.e-row")
+                row = rows.nth(row_index)
+                cell = row.locator("td.e-rowcell:not(.e-gridchkbox)").first
+                await (cell if await cell.count() else row).click()
+                if not await self._wait_for_ticket_detail(ticket):
+                    uncertain = True
+                    continue
+                grid = await self._main_grid()
+                rows = grid.locator(".e-gridcontent tr.e-row")
+                row = rows.nth(row_index)
+                await _set_grid_row_selection(
+                    grid, [await _visible_grid_row_index(row)]
+                )
+                await self.page.wait_for_timeout(750)
+                await self.page.wait_for_function("""() => !Array.from(
+                    document.querySelectorAll('.overlay-common.show')
+                ).some(el => getComputedStyle(el).display !== 'none' &&
+                             getComputedStyle(el).visibility !== 'hidden')""")
+                action = await _visible(self.page.locator(
+                    "#frmGiaoViecVIP .list-actions-top a", has_text="Giao việc"
+                ))
+                await action.click()
+                dialog, _ = await _visible_employee_grid(
+                    self.page, self.session.config.timeout_ms
+                )
+                selected = " ".join(await dialog.locator(".e-grid").first.locator(
+                    ".e-gridcontent tr.e-row").all_inner_texts())
+                if ticket.transaction_id not in selected or (
+                    ticket.subscriber_id and ticket.subscriber_id not in selected
+                ):
+                    uncertain = True
+                    await _close_assignment_dialogs(self.page)
+                    continue
+                assigned = await _visible_assigned_grid(
+                    dialog, self.session.config.timeout_ms
+                )
+                await _wait_assigned_grid_ready(
+                    assigned, self.session.config.timeout_ms
+                )
+                is_empty = bool(await assigned.evaluate("""grid => {
+                    const content = grid.querySelector('.e-gridcontent');
+                    return !!content && !!content.querySelector('.e-emptyrow') &&
+                        !content.querySelector('tr.e-row, tr.e-groupcaptionrow, tr.e-captionrow');
+                }"""))
+                await _close_assignment_dialogs(self.page)
+                if is_empty:
+                    self._ticket_occurrence_hints[ticket.key] = occurrence
+                    return True
+            if uncertain:
+                raise RuntimeError("OneBSS chưa xác nhận được người nhận của mọi dòng trùng mã")
+            self._ticket_occurrence_hints.pop(ticket.key, None)
+            return False
+        finally:
+            await _close_assignment_dialogs(self.page)
+            await self.clear_main_grid_filters()
+            await self.ensure_unassigned_filters()
+            await self.refresh_tickets()
+
     async def reassign(
         self, ticket: Ticket, previous_assignee: str, new_assignee: str
     ) -> None:
         """Replace one existing employee while preserving all other assignees."""
         assert self.page
+        mutation_started = False
+        old_removal_verified = False
         for popup_attempt in range(2):
             try:
                 await _close_assignment_dialogs(self.page)
@@ -2120,7 +2336,6 @@ class OneBSSClient:
                         "đã dừng trước khi mở popup giao lại"
                     )
                 grid = await self._main_grid()
-                await _set_grid_row_selection(grid, [])
                 row = await self._ticket_row(ticket)
                 await _set_grid_row_selection(
                     grid, [await _visible_grid_row_index(row)]
@@ -2157,6 +2372,7 @@ class OneBSSClient:
                 assigned_grid = await _visible_assigned_grid(
                     dialog, self.session.config.timeout_ms
                 )
+                await _wait_assigned_grid_ready(assigned_grid, self.session.config.timeout_ms)
                 assigned_rows = assigned_grid.locator(".e-gridcontent tr.e-row")
                 snapshot = await _assigned_row_snapshot(assigned_rows)
                 normalized_new = normalize(new_assignee)
@@ -2184,6 +2400,7 @@ class OneBSSClient:
                         raise RuntimeError(
                             f"Không tìm thấy nút Xóa của {previous_assignee}"
                         )
+                    mutation_started = True
                     await remove.click()
                     # Some OneBSS versions ask for confirmation, others delete
                     # immediately. Accept only a currently visible confirmation.
@@ -2221,8 +2438,29 @@ class OneBSSClient:
                             f"OneBSS chưa xóa {previous_assignee}; không thêm người mới"
                         )
 
+                    # A row disappearing in the popup can be an optimistic UI
+                    # update. Reopen the ticket and verify the persisted state
+                    # before making any change to the replacement employee.
+                    await _close_assignment_dialogs(self.page)
+                    await self._verify_reassignment_after_reload(
+                        ticket, previous_assignee, new_assignee,
+                        require_new=False,
+                    )
+                    old_removal_verified = True
+                    if popup_attempt:
+                        raise ReassignmentVerificationError(
+                            "Không thể mở lại phiếu an toàn sau khi xóa người cũ."
+                        )
+                    continue
+
+                if not has_new and not old_removal_verified:
+                    raise RuntimeError(
+                        f"Không xác định được người nhận cũ {previous_assignee} "
+                        "trên OneBSS; dừng để đối soát trước khi giao người mới"
+                    )
                 if not has_new:
                     dialog = await self._select_single_assignee(new_assignee)
+                    mutation_started = True
                     await self._save_and_send_sms(dialog)
 
                 # Treat reassignment as successful only when the live lower
@@ -2263,6 +2501,11 @@ class OneBSSClient:
                 raise
             except Exception as error:
                 await _close_assignment_dialogs(self.page)
+                if mutation_started:
+                    raise ReassignmentVerificationError(
+                        f"Chưa xác minh được giao lại {ticket.key}; "
+                        f"cần đối soát OneBSS trước khi thử lại: {error}"
+                    ) from error
                 if popup_attempt:
                     raise RuntimeError(
                         f"Không giao lại được phiếu {ticket.key}: {error}"
@@ -2270,7 +2513,8 @@ class OneBSSClient:
                 await self.page.wait_for_timeout(600)
 
     async def _verify_reassignment_after_reload(
-        self, ticket: Ticket, previous_assignee: str, new_assignee: str
+        self, ticket: Ticket, previous_assignee: str, new_assignee: str,
+        *, require_new: bool = True,
     ) -> None:
         """Confirm the new assignee from a newly opened OneBSS assignment dialog.
 
@@ -2295,7 +2539,6 @@ class OneBSSClient:
             if not await self._wait_for_ticket_detail(ticket):
                 raise RuntimeError("OneBSS chưa nạp chi tiết đúng phiếu cần xác minh")
             grid = await self._main_grid()
-            await _set_grid_row_selection(grid, [])
             row = await self._ticket_row(ticket)
             await _set_grid_row_selection(grid, [await _visible_grid_row_index(row)])
             await self.page.wait_for_timeout(750)
@@ -2328,6 +2571,7 @@ class OneBSSClient:
             assigned_grid = await _visible_assigned_grid(
                 dialog, self.session.config.timeout_ms
             )
+            await _wait_assigned_grid_ready(assigned_grid, self.session.config.timeout_ms)
             assigned_rows = assigned_grid.locator(".e-gridcontent tr.e-row")
             deadline = asyncio.get_running_loop().time() + 8
             old_count = new_count = -1
@@ -2336,7 +2580,7 @@ class OneBSSClient:
                     assigned_rows, previous_assignee
                 )
                 new_count = await _assigned_name_count(assigned_rows, new_assignee)
-                if old_count == 0 and new_count == 1:
+                if old_count == 0 and (not require_new or new_count == 1):
                     await _close_assignment_dialogs(self.page)
                     return
                 await self.page.wait_for_timeout(250)
@@ -2366,10 +2610,8 @@ class OneBSSClient:
         # for a moment. Never let that stale dialog cover the next batch.
         await _close_assignment_dialogs(self.page)
 
-        # OneBSS populates its assignment date and detail state only after a
-        # ticket row is activated. Setting checkbox selection through the Grid
-        # API alone is not enough; the page may otherwise reject "Giao việc"
-        # with "Hãy nhập ngày giao việc" and never render the employee grid.
+        # Clear selections left by detail reads, then activate the first
+        # intended ticket to initialize OneBSS's assignment date and form.
         grid = await self._main_grid()
         await _set_grid_row_selection(grid, [])
 
@@ -2384,7 +2626,6 @@ class OneBSSClient:
         # the exact batch selection. Clicking the first row may itself toggle
         # row selection, so never rely on that incidental state.
         grid = await self._main_grid()
-        await _set_grid_row_selection(grid, [])
 
         row_indexes = []
         for assignment in assignments:
@@ -2560,11 +2801,20 @@ class OneBSSClient:
 
 
 class GoogleSheetClient:
+    api: SheetsApi | None = None
+
     def __init__(self, session: BrowserSession):
         self.session = session
         self.page: Page | None = None
+        config = getattr(session, "config", None)
+        if getattr(config, "sheet_write_method", "clipboard") == "api":
+            self.api = SheetsApi(
+                config.sheet_url, config.sheet_credentials_file, config.timeout_ms,
+            )
 
-    async def open(self) -> Page:
+    async def open(self) -> Page | None:
+        if self.api:
+            return None
         page = await self.session.page_for("docs.google.com/spreadsheets")
         if self.session.config.sheet_url.split("/edit", 1)[0] not in page.url:
             await page.goto(self.session.config.sheet_url, wait_until="domcontentloaded")
@@ -2577,6 +2827,8 @@ class GoogleSheetClient:
 
     async def activate_sheet(self, sheet_name: str | None = None) -> None:
         """Activate the exact visible sheet tab and verify it became active."""
+        if self.api:
+            raise RuntimeError("Chế độ Google Sheets API không mở tab trên Chromium.")
         page = self.page or await self.open()
         names = page.locator(".docs-sheet-tab-name")
         wanted_name = sheet_name or self.session.config.sheet_name
@@ -2603,12 +2855,20 @@ class GoogleSheetClient:
         self, score_member_names: tuple[str, ...] = (),
     ) -> tuple[dict[str, tuple[str, ...]], dict[str, Decimal]]:
         """Load historical routing, current-month identities, and monthly scores."""
-        page = self.page or await self.open()
-        tab_names = [
-            text.strip()
-            for text in await page.locator(".docs-sheet-tab-name").all_inner_texts()
-            if text.strip()
-        ]
+        if self.api:
+            properties = await self.api.sheet_properties()
+            tab_names = [
+                tab["title"].strip()
+                for tab in sorted(properties, key=lambda tab: tab.get("index", 0))
+                if not tab.get("hidden") and tab["title"].strip()
+            ]
+        else:
+            page = self.page or await self.open()
+            tab_names = [
+                text.strip()
+                for text in await page.locator(".docs-sheet-tab-name").all_inner_texts()
+                if text.strip()
+            ]
         monthly_names = [
             name for name in tab_names
             if re.fullmatch(r"tháng\s+\d{1,2}/\d{4}", normalize(name))
@@ -2621,9 +2881,14 @@ class GoogleSheetClient:
         if not any(normalize(name) == normalize(current_name) for name in monthly_names):
             monthly_names.append(current_name)
 
-        exported: list[tuple[str, list[list[str]]]] = []
-        for name in monthly_names:
-            exported.append((name, await self.export_rows(name)))
+        if self.api:
+            history = await self.api.batch_rows(monthly_names, "A:E")
+            exported = [
+                (name, [[str(value) for value in row] for row in rows])
+                for name, rows in zip(monthly_names, history, strict=True)
+            ]
+        else:
+            exported = [(name, await self.export_rows(name)) for name in monthly_names]
         current_rows = next(
             (rows for name, rows in exported if normalize(name) == normalize(current_name)),
             [],
@@ -2652,6 +2917,60 @@ class GoogleSheetClient:
         current_name = current_name or _sheet_name_for_timestamp(
             "", self.session.config.sheet_name_template, self.session.config.timezone
         )
+        if self.api:
+            values = await self.api.rows(
+                current_name, "2:5", "UNFORMATTED_VALUE", date_time_render="FORMATTED_STRING",
+            )
+            score_rows = [[str(value) if value is not None else "" for value in row]
+                          for row in values]
+        else:
+            score_rows = await self._read_month_balance_xlsx(current_name)
+        if len(score_rows) != 4 or any(
+            not score_rows[index] or unaccent(score_rows[index][0]) != expected
+            for index, expected in (
+                (0, "nhan su thuc hien"),
+                (2, "diem quy doi"),
+                (3, "ti le thuc hien trong nhom"),
+            )
+        ):
+            raise SheetBalanceError('Không xác định được hàng nhân sự, điểm hoặc tỷ lệ dòng 5 trên Google Sheet')
+        names, points = score_rows[0], score_rows[2]
+        if any(value.strip() and (i >= len(names) or not names[i].strip())
+               for i, value in enumerate(points[1:19], start=1)):
+            raise SheetBalanceError('Thiếu tên nhân sự tại cột có điểm trên Google Sheet')
+        for i, name in enumerate(names[1:19], start=1):
+            if not name.strip():
+                continue
+            try:
+                value = Decimal(points[i].strip().replace(' ', '').replace(',', '.'))
+                if not value.is_finite():
+                    raise InvalidOperation
+            except (IndexError, InvalidOperation):
+                raise SheetBalanceError(f'Điểm Google Sheet không hợp lệ cho {name} ở cột {i + 1}') from None
+        ratios: dict[str, Decimal] = {}
+        for i, name in enumerate(names[1:19], start=1):
+            if not name.strip():
+                continue
+            try:
+                raw_ratio = score_rows[3][i].strip().replace(' ', '').replace(',', '.')
+                ratio = Decimal(raw_ratio.rstrip('%'))
+                if raw_ratio.endswith('%'):
+                    ratio /= 100
+                if not ratio.is_finite() or ratio < 0:
+                    raise InvalidOperation
+            except (IndexError, InvalidOperation):
+                raise SheetBalanceError(f'Tỷ lệ dòng 5 không hợp lệ cho {name} ở cột {i + 1}') from None
+            group = 'Nhóm 1' if i <= 14 else 'Nhóm 2'
+            key = member_score_key(group, name)
+            if key in ratios:
+                raise SheetBalanceError(f'Trùng nhân sự {name} trong {group} trên Google Sheet')
+            ratios[key] = ratio
+        scores = _sheet_month_scores(score_rows[:3])
+        if not scores:
+            raise SheetBalanceError('Không đọc được điểm nhân sự trên Google Sheet')
+        return SheetBalance(scores, ratios)
+
+    async def _read_month_balance_xlsx(self, current_name: str) -> list[list[str]]:
         assert self.session.context
         sheet_id = self.session.config.sheet_url.split('/d/', 1)[1].split('/', 1)[0]
         response = await self.session.context.request.get(
@@ -2665,45 +2984,8 @@ class GoogleSheetClient:
             matching = [s for s in workbook.worksheets if normalize(s.title) == normalize(exported_name)]
             if len(matching) != 1:
                 raise SheetBalanceError(f'Không xác định được tab điểm {current_name} trong bản xuất Google Sheet')
-            score_rows = [[str(value if value is not None else '') for value in row]
-                          for row in matching[0].iter_rows(min_row=2, max_row=5, values_only=True)]
-            if len(score_rows) != 4 or unaccent(score_rows[0][0]) != 'nhan su thuc hien' or unaccent(score_rows[2][0]) != 'diem quy doi' or unaccent(score_rows[3][0]) != 'ti le thuc hien trong nhom':
-                raise SheetBalanceError('Không xác định được hàng nhân sự, điểm hoặc tỷ lệ dòng 5 trên Google Sheet')
-            names, points = score_rows[0], score_rows[2]
-            if any(value.strip() and (i >= len(names) or not names[i].strip())
-                   for i, value in enumerate(points[1:19], start=1)):
-                raise SheetBalanceError('Thiếu tên nhân sự tại cột có điểm trên Google Sheet')
-            for i, name in enumerate(names[1:19], start=1):
-                if not name.strip():
-                    continue
-                try:
-                    value = Decimal(points[i].strip().replace(' ', '').replace(',', '.'))
-                    if not value.is_finite():
-                        raise InvalidOperation
-                except (IndexError, InvalidOperation):
-                    raise SheetBalanceError(f'Điểm Google Sheet không hợp lệ cho {name} ở cột {i + 1}') from None
-            ratios: dict[str, Decimal] = {}
-            for i, name in enumerate(names[1:19], start=1):
-                if not name.strip():
-                    continue
-                try:
-                    raw_ratio = score_rows[3][i].strip().replace(' ', '').replace(',', '.')
-                    ratio = Decimal(raw_ratio.rstrip('%'))
-                    if raw_ratio.endswith('%'):
-                        ratio /= 100
-                    if not ratio.is_finite() or ratio < 0:
-                        raise InvalidOperation
-                except (IndexError, InvalidOperation):
-                    raise SheetBalanceError(f'Tỷ lệ dòng 5 không hợp lệ cho {name} ở cột {i + 1}') from None
-                group = 'Nhóm 1' if i <= 14 else 'Nhóm 2'
-                key = member_score_key(group, name)
-                if key in ratios:
-                    raise SheetBalanceError(f'Trùng nhân sự {name} trong {group} trên Google Sheet')
-                ratios[key] = ratio
-            scores = _sheet_month_scores(score_rows[:3])
-            if not scores:
-                raise SheetBalanceError('Không đọc được điểm nhân sự trên Google Sheet')
-            return SheetBalance(scores, ratios)
+            return [[str(value if value is not None else '') for value in row]
+                    for row in matching[0].iter_rows(min_row=2, max_row=5, values_only=True)]
         finally:
             workbook.close()
 
@@ -2773,11 +3055,12 @@ class GoogleSheetClient:
     ) -> None:
         if not rows:
             return
-        page = self.page or await self.open()
         sheet_name = sheet_name or self.session.config.sheet_name
-        await self.activate_sheet(sheet_name)
-        grid_candidates = page.locator(".docs-sheet-container, #docs-sheet-container, #waffle-grid-container")
-        grid = await _visible(grid_candidates)
+        if not self.api:
+            page = self.page or await self.open()
+            await self.activate_sheet(sheet_name)
+            grid_candidates = page.locator(".docs-sheet-container, #docs-sheet-container, #waffle-grid-container")
+            grid = await _visible(grid_candidates)
         timestamps = timestamps or [""] * len(rows)
         now_timestamp = datetime.now(ZoneInfo(self.session.config.timezone)).strftime(
             "%d/%m/%Y %H:%M"
@@ -2834,12 +3117,39 @@ class GoogleSheetClient:
             ]
 
         for attempt in range(1, 4):
-            existing = await self.export_rows(sheet_name)
+            existing = (
+                await self._api_ticket_rows(sheet_name)
+                if self.api else await self.export_rows(sheet_name)
+            )
             existing_data = [
                 cell_row for cell_row in existing if _is_sheet_data_row(cell_row)
             ]
             last_missing = missing_rows(existing_counts(existing_data))
             if not last_missing:
+                return
+
+            if self.api:
+                start = self.session.config.sheet_data_start_row
+                header = existing[start - 2] if len(existing) >= start - 1 else []
+                if len(header) < 5 or (
+                    normalize(header[1]), normalize(header[2]), normalize(header[4])
+                ) != (normalize("Mã giao dịch"), normalize("Mã thuê bao"), normalize("Người thực hiện")):
+                    raise RuntimeError(f"Tab {sheet_name!r} có tiêu đề dữ liệu không khớp tại dòng {start - 1}.")
+                if len(columns) < 4 or tuple(columns[:4]) != (
+                    "transaction_id", "subscriber_id", "service", "assignee",
+                ) or len(columns) > 11:
+                    raise RuntimeError("Các cột Google Sheet không khớp phạm vi A:L.")
+                last_column = chr(ord("A") + len(columns))
+                await self.api.write_empty_rows(
+                    sheet_name, len(existing) + 1, last_column,
+                    [
+                        [ticket_timestamp(stamp)] + [
+                            value.replace("\t", " ").replace("\n", " ") for value in row
+                        ]
+                        for _key, row, stamp, _ordinal in last_missing
+                    ],
+                    format_timestamp=True,
+                )
                 return
 
             # GViz CSV removes trailing blank rows. Assignment data is kept
@@ -2927,8 +3237,15 @@ class GoogleSheetClient:
             current_last += 1
             await page.wait_for_timeout(100)
 
+    async def _api_ticket_rows(self, sheet_name: str) -> list[list[str]]:
+        assert self.api
+        rows = await self.api.rows(sheet_name, "A:L")
+        return [[str(value) for value in row] for row in rows]
+
     async def export_rows(self, sheet_name: str | None = None) -> list[list[str]]:
-        """Read the configured tab through Google's authenticated CSV view."""
+        """Read the configured tab using the selected Google Sheets method."""
+        if self.api:
+            return await self._api_ticket_rows(sheet_name or self.session.config.sheet_name)
         assert self.session.context
         sheet_id = self.session.config.sheet_url.split("/d/", 1)[1].split("/", 1)[0]
         url = (
@@ -2951,6 +3268,18 @@ class GoogleSheetClient:
             raise RuntimeError(
                 f"Dòng đồng bộ lịch phải có đúng {len(HEADER)} cột."
             )
+        if self.api:
+            existing = await self.export_rows(sheet_name)
+            header = existing[0] if existing else []
+            if header == HEADER[:-1] or header == [*HEADER[:-1], ""]:
+                await self.api.write_empty_rows(sheet_name, 1, "L", [[HEADER[-1]]], first_column="L")
+            elif header != HEADER:
+                raise RuntimeError(f"Tab {sheet_name!r} có tiêu đề lịch không hợp lệ.")
+            visible_ids = {row[0] for row in existing[1:] if row}
+            missing = [row for row in rows if row[0] not in visible_ids]
+            if missing:
+                await self.api.write_empty_rows(sheet_name, len(existing) + 1, "L", missing)
+            return
         page = self.page or await self.open()
         await self.activate_sheet(sheet_name)
         written_ids = {row[0] for row in rows}
@@ -3054,16 +3383,20 @@ class GoogleSheetClient:
         self, record: Mapping[str, str], new_assignee: str
     ) -> None:
         """Replace the existing Sheet assignee; safe to call repeatedly."""
-        page = self.page or await self.open()
         timestamp = record.get("sheet_timestamp", "")
         sheet_name = _sheet_name_for_timestamp(
             timestamp,
             self.session.config.sheet_name_template,
             self.session.config.timezone,
         )
-        await self.activate_sheet(sheet_name)
-        rows = await self.export_rows(sheet_name)
-        data_rows = [row for row in rows if _is_sheet_data_row(row)]
+        if self.api:
+            rows = await self._api_ticket_rows(sheet_name)
+            data_rows = rows[self.session.config.sheet_data_start_row - 1:]
+        else:
+            page = self.page or await self.open()
+            await self.activate_sheet(sheet_name)
+            rows = await self.export_rows(sheet_name)
+            data_rows = [row for row in rows if _is_sheet_data_row(row)]
         transaction_id = record["transaction_id"].strip()
         subscriber_id = _sheet_subscriber_key(record.get("subscriber_id", ""))
         previous = normalize(record["current_assignee"])
@@ -3081,6 +3414,8 @@ class GoogleSheetClient:
             (index, row) for index, row in enumerate(data_rows)
             if same_ticket(row)
         ]
+        if self.api and len(matching) > 1:
+            raise RuntimeError("Có nhiều dòng Google Sheet trùng phiếu và thời điểm giao.")
         if any(normalize(row[4]) == wanted for _, row in matching):
             return
         target = next(
@@ -3093,6 +3428,21 @@ class GoogleSheetClient:
                 "Không tìm thấy dòng Google Sheet tương ứng với người nhận cũ"
             )
         physical_row = self.session.config.sheet_data_start_row + target[0]
+        if self.api:
+            cells = f"B{physical_row}:E{physical_row}"
+            current = await self.api.rows(sheet_name, cells)
+            if current != [target[1][1:5]]:
+                raise RuntimeError("Dòng Google Sheet đã thay đổi trước khi giao lại.")
+            assignee_cell = f"E{physical_row}"
+            formula = await self.api.rows(sheet_name, assignee_cell, "FORMULA")
+            if formula != [[target[1][4]]]:
+                raise RuntimeError("Ô người nhận có công thức hoặc đã thay đổi trước khi ghi.")
+            await self.api.update(sheet_name, assignee_cell, [[new_assignee]])
+            current = await self.api.rows(sheet_name, cells)
+            if current != [[*target[1][1:4], new_assignee]]:
+                raise RuntimeError("Google Sheets API chưa xác nhận người nhận mới.")
+            print("Google Sheets API đã xác nhận cập nhật 1 dòng giao lại.")
+            return
         gid = page.url.rsplit("gid=", 1)[1].split("&", 1)[0].split("#", 1)[0]
         base = self.session.config.sheet_url.split("/edit", 1)[0]
         await page.goto(

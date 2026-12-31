@@ -44,6 +44,8 @@ class Config:
     dashboard_worker_id: str
     dashboard_command_poll_seconds: int
     excluded_members: tuple[str, ...]
+    sheet_write_method: str = "clipboard"
+    sheet_credentials_file: Path | None = None
 
 
 def load_config(path: str | Path) -> Config:
@@ -54,6 +56,9 @@ def load_config(path: str | Path) -> Config:
     onebss = data["onebss"]
     rules = data["rules"]
     sheet = data["google_sheet"]
+    sheet_write_method = sheet.get("write_method", "clipboard")
+    if sheet_write_method not in ("clipboard", "api"):
+        raise ValueError("google_sheet.write_method phải là clipboard hoặc api.")
     runtime = data["runtime"]
     dashboard = data.get("dashboard", {})
     balance = data.get("balance", {})
@@ -112,12 +117,19 @@ def load_config(path: str | Path) -> Config:
     attendance = data.get("attendance", {})
     read_batch_size = onebss.get("read_batch_size")
     read_batch_threshold = onebss.get("read_batch_threshold")
-    if read_batch_size is None and "1giulYOsX2gjqmgrLqk9fyiOePNhMe-lJ6IIm8cBDBZI" in sheet["url"]:
+    is_north_workbook = (
+        "1giulYOsX2gjqmgrLqk9fyiOePNhMe-lJ6IIm8cBDBZI" in sheet["url"]
+    )
+    if is_north_workbook:
         # Existing Miền Bắc installs keep their Application Support config
-        # between updates; supply the new behavior without replacing user data.
-        read_batch_size = 5
+        # between updates. Apply the new 10-ticket window and cap old larger
+        # dispatch settings in memory, without replacing user config files.
+        read_batch_size = 10
         if read_batch_threshold is None:
             read_batch_threshold = 19
+    configured_batch_size = max(1, int(onebss.get("batch_size", 20)))
+    if is_north_workbook:
+        configured_batch_size = min(10, configured_batch_size)
     return Config(
         root=root,
         onebss_url=onebss["url"],
@@ -125,7 +137,7 @@ def load_config(path: str | Path) -> Config:
         headless=bool(onebss.get("headless", False)),
         browser_channel=onebss.get("browser_channel", "chrome"),
         task=onebss.get("task", "Kiểm tra và xử lý"),
-        batch_size=int(onebss.get("batch_size", 20)),
+        batch_size=configured_batch_size,
         read_batch_size=(
             max(1, int(read_batch_size)) if read_batch_size is not None else None
         ),
@@ -168,4 +180,6 @@ def load_config(path: str | Path) -> Config:
             2, int(dashboard.get("command_poll_seconds", 5))
         ),
         excluded_members=(),
+        sheet_write_method=sheet_write_method,
+        sheet_credentials_file=resolve(sheet.get("credentials_file", "google-sheets-token.json")),
     )

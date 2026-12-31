@@ -4,8 +4,8 @@ browser_profile = ".browser-profile"
 headless = false
 browser_channel = "chrome"
 task = "Kiểm tra và xử lý"
-batch_size = 20
-read_batch_size = 5
+batch_size = 10
+read_batch_size = 10
 read_batch_threshold = 19
 timeout_ms = 30000
 
@@ -22,6 +22,9 @@ use_backup_members = true
 "Ngọc Thành Kiên" = 1.05
 
 [google_sheet]
+# Chọn "api" sau khi cấp quyền trên máy. "clipboard" cho phép quay về cách ghi cũ.
+write_method = "clipboard"
+credentials_file = "google-sheets-token.json"
 url = "https://docs.google.com/spreadsheets/d/1giulYOsX2gjqmgrLqk9fyiOePNhMe-lJ6IIm8cBDBZI/edit?usp=sharing"
 sheet_name = "Tháng 8/2026"
 sheet_name_template = "Tháng {month}/{year}"

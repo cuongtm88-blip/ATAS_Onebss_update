@@ -4,8 +4,8 @@ browser_profile = ".browser-profile"
 headless = false
 browser_channel = "chrome"
 task = "Kiểm tra và xử lý"
-batch_size = 20
-read_batch_size = 5
+batch_size = 10
+read_batch_size = 10
 read_batch_threshold = 19
 timeout_ms = 30000
 

@@ -10,6 +10,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sqlite3
 import sys
 import threading
 import time
@@ -83,6 +84,7 @@ from .credentials import (
     save_ingest_api_token,
 )
 from .ledger import Ledger
+from .sheets_settings_ui import SheetsSettingsDialog
 from .regions import Region, RegionCatalog, RegionError, load_regions
 from .rules import load_project_rules, load_rules
 from .telegram import (
@@ -193,7 +195,7 @@ def remote_supervisor_processes(region_key: str) -> list[dict[str, str]]:
 
 
 def sync_missing_project_rules(runtime_path: Path, packaged_path: Path) -> Path | None:
-    """Merge new North rule conditions without replacing user routes."""
+    """Merge new North rules and explicitly versioned route updates."""
     runtime_path = Path(runtime_path)
     packaged_path = Path(packaged_path)
     if (
@@ -253,6 +255,15 @@ def sync_missing_project_rules(runtime_path: Path, packaged_path: Path) -> Path 
             if rule_name_key(candidate.get("name", "")) == name
             and first_contains(candidate) == first_contains(item)), None)
         if packaged is None:
+            continue
+        revision = packaged.get("routes_revision")
+        if (
+            name == rule_name_key("Dự án TPB_FTI")
+            and isinstance(revision, int)
+            and revision > item.get("routes_revision", 0)
+        ):
+            runtime_blocks[index] = packaged_blocks[packaged_items.index(packaged)]
+            changed = True
             continue
         block = runtime_blocks[index]
         groups = packaged.get("required_service_groups", [])
@@ -679,6 +690,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.member_names: tuple[str, ...] = ()
         self.default_member_target_ratios: dict[str, str] = {}
         self.process = QProcess(self)
+        self._sheets_dialog_open = False
         self.process_mode = ""
         self._login_ready_to_auto_start = False
         self._output_decoder = codecs.getincrementaldecoder("utf-8")(
@@ -717,6 +729,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.update_signals.staged.connect(self._update_download_completed)
         self.skipped_timer = QTimer(self)
         self.skipped_timer.setInterval(2000)
+        self.skipped_timer.timeout.connect(self._refresh_dispatch_pause)
         self.skipped_timer.timeout.connect(self._refresh_skipped_csv)
         self.skipped_timer.start()
         self.assigned_timer = QTimer(self)
@@ -852,6 +865,9 @@ class ATSOneBSSWindow(QMainWindow):
         self.region_description.setObjectName("subtitle")
         description_row = QHBoxLayout()
         description_row.addWidget(self.region_description, 1)
+        self.sheets_settings_button = QPushButton("Kết nối Google Sheets")
+        self.sheets_settings_button.clicked.connect(self._edit_sheets_settings)
+        description_row.addWidget(self.sheets_settings_button)
         self.session_countdown_label = QLabel("Phiên OneBSS: chưa xác định")
         self.session_countdown_label.setObjectName("subtitle")
         self.session_countdown_label.setMinimumWidth(230)
@@ -954,7 +970,7 @@ class ATSOneBSSWindow(QMainWindow):
             "Đọc lại danh sách Chưa giao trên OneBSS và cập nhật bảng; không tự giao phiếu."
         )
         self.pause_dispatch_button = QPushButton("Tạm dừng giao")
-        self.pause_dispatch_button.setCheckable(True)
+        self.pause_dispatch_button.setAutoDefault(False)
         self.pause_dispatch_button.setToolTip(
             "Tạm dừng trước lô phiếu tiếp theo để rà soát và chỉ định người nhận."
         )
@@ -1186,7 +1202,7 @@ class ATSOneBSSWindow(QMainWindow):
             self._request_unassigned_read
         )
         self.read_unassigned_button.clicked.connect(self._request_unassigned_read)
-        self.pause_dispatch_button.toggled.connect(self._toggle_dispatch_pause)
+        self.pause_dispatch_button.clicked.connect(self._toggle_dispatch_pause)
         self.refresh_assigned_button.clicked.connect(self._refresh_assigned)
         self.reassign_ticket_button.clicked.connect(self._queue_reassignment)
         self.open_skipped_button.clicked.connect(self._open_skipped_csv)
@@ -1380,17 +1396,32 @@ class ATSOneBSSWindow(QMainWindow):
         self.skipped_assignee_combo.addItems(self.member_names)
         self.reassign_assignee_combo.clear()
         self.reassign_assignee_combo.addItems(self.member_names)
-        paused = (
-            Ledger(self.database_path, initialize=False).dispatch_paused()
-            if self.database_path and self.database_path.is_file() else False
-        )
-        self.pause_dispatch_button.blockSignals(True)
-        self.pause_dispatch_button.setChecked(paused)
-        self.pause_dispatch_button.setText("Tiếp tục giao" if paused else "Tạm dừng giao")
-        self.pause_dispatch_button.blockSignals(False)
+        self._refresh_dispatch_pause()
         self._refresh_assigned()
         self.settings["last_region"] = region.key
         self._set_process_controls(False)
+
+    def _edit_sheets_settings(self) -> None:
+        region = self._selected_region()
+        if region is None or not region.enabled or self._update_busy or self.process.state() != QProcess.NotRunning:
+            return
+        try:
+            dialog = SheetsSettingsDialog(
+                region.config_path,
+                lambda operation: worker_command(region.config_path, operation, ()),
+                lambda: self.process.state() != QProcess.NotRunning or self._update_busy,
+                self,
+            )
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Không mở được cấu hình Google Sheets", str(error))
+            return
+        self._sheets_dialog_open = True
+        try:
+            if dialog.exec() == QDialog.Accepted:
+                self._append_log("Đã lưu cấu hình kết nối Google Sheets.")
+        finally:
+            self._sheets_dialog_open = False
+            dialog.deleteLater()
 
     def _edit_attendance_calendar(self) -> None:
         region = self._selected_region()
@@ -1683,6 +1714,9 @@ class ATSOneBSSWindow(QMainWindow):
         QTimer.singleShot(300, QApplication.instance().quit)
 
     def _start(self, mode: str) -> None:
+        if self._sheets_dialog_open:
+            self._append_log("Hãy đóng phần Kết nối Google Sheets trước khi chạy tác vụ.")
+            return
         region = self._selected_region()
         if not region or not region.enabled:
             QMessageBox.information(
@@ -1797,6 +1831,7 @@ class ATSOneBSSWindow(QMainWindow):
                 "Tạm không giao cho: " + ", ".join(self._selected_exclusions())
             )
         self._set_process_controls(True)
+        self._refresh_dispatch_pause()
         self._start_caffeinate_if_needed()
 
     def _start_caffeinate_if_needed(self) -> None:
@@ -2197,15 +2232,41 @@ class ATSOneBSSWindow(QMainWindow):
                 QUrl.fromLocalFile(str(self.skipped_csv_path))
             )
 
-    def _toggle_dispatch_pause(self, paused: bool) -> None:
+    def _refresh_dispatch_pause(self) -> None:
+        region = self._selected_region()
+        try:
+            paused, _ = (
+                Ledger(self.database_path, initialize=False).dispatch_pause_status()
+                if self.database_path else (False, None)
+            )
+        except sqlite3.Error:
+            self.pause_dispatch_button.setEnabled(False)
+            self.pause_dispatch_button.setText("Chưa đọc được trạng thái giao")
+            return
+        self._dispatch_paused_displayed = paused
+        self.pause_dispatch_button.setEnabled(bool(self.database_path))
+        self.pause_dispatch_button.setText("Tiếp tục giao" if paused else "Tạm dừng giao")
+        if (
+            region and self.process_mode == "run"
+            and self.process.state() != QProcess.NotRunning
+            and self.status_label.text() != "Đang dừng an toàn..."
+        ):
+            status = "Đang tạm dừng giao phiếu" if paused else "Đang tự động giao phiếu"
+            self.status_label.setText(f"{region.name}: {status}")
+
+    def _toggle_dispatch_pause(self) -> None:
         if not self.database_path:
             return
         try:
-            Ledger(self.database_path, initialize=False).set_dispatch_paused(paused)
-            self.pause_dispatch_button.setText("Tiếp tục giao" if paused else "Tạm dừng giao")
-            self._append_log("Đã tạm dừng giao tự động." if paused else "Đã tiếp tục giao tự động.")
+            message = Ledger(self.database_path, initialize=False).set_dispatch_paused(
+                not self._dispatch_paused_displayed, source="Giao diện Phiếu chưa giao",
+            )
+            if message:
+                self._append_log(message)
         except Exception as error:
             QMessageBox.warning(self, "Không đổi được trạng thái giao", str(error))
+        finally:
+            self._refresh_dispatch_pause()
 
     def _refresh_assigned(self) -> None:
         if not self.database_path or not self.database_path.is_file():
@@ -2916,6 +2977,7 @@ class ATSOneBSSWindow(QMainWindow):
         self.member_target_ratios_button.setEnabled(enabled_region and idle)
         self.cycle_minutes.setEnabled(enabled_region and idle)
         self.update_rules_button.setEnabled(enabled_region and idle)
+        self.sheets_settings_button.setEnabled(enabled_region and idle)
         self.update_version_button.setEnabled(
             enabled_region
             and bool(region.update_repository)

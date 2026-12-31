@@ -14,6 +14,9 @@ from ats_onebss.browser import (
     _click_dialog_action,
     _set_grid_row_selection,
     _visible_grid_row_index,
+    _assigned_row_snapshot,
+    _assigned_name_count,
+    _wait_assigned_grid_ready,
     _installation_type_from_api,
     _is_employee_assignment_grid,
     _province_from_address,
@@ -22,6 +25,236 @@ from ats_onebss.browser import (
     _ticket_metadata_from_api,
 )
 from ats_onebss.models import ProjectRoute, ProjectRule, ServiceRule, Ticket
+
+
+def test_grouped_assignees_are_read_from_own_group_caption():
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content("""<div class='e-grid'><div class='e-gridcontent'>
+                    <table><tbody>
+                    <tr class='e-groupcaptionrow'><td>VNPT028797 - Lê Đức Vinh - VIP 1</td></tr>
+                    <tr class='e-row'><td>VNPT028797</td><td>Kiểm tra và xử lý</td></tr>
+                    <tr class='e-row'><td>VNPT028797</td><td>Khác</td></tr>
+                    <tr class='e-groupcaptionrow'><td>VNPT028786 - Vũ Thế Ninh - VIP 1</td></tr>
+                    <tr class='e-row'><td>VNPT028786</td><td>Kiểm tra và xử lý</td></tr>
+                    </tbody></table></div></div>""")
+                grid = page.locator('.e-grid')
+                await _wait_assigned_grid_ready(grid, 4000)
+                rows = grid.locator('.e-gridcontent tr.e-row')
+                snapshot = await _assigned_row_snapshot(rows)
+                assert 'Lê Đức Vinh' in snapshot[0]['text']
+                assert 'Lê Đức Vinh' in snapshot[1]['text']
+                assert 'Lê Đức Vinh' not in snapshot[2]['text']
+                assert await _assigned_name_count(rows, 'Lê Đức Vinh') == 2
+                assert await _assigned_name_count(rows, 'Vũ Thế Ninh') == 1
+            finally:
+                await browser.close()
+    asyncio.run(run())
+
+
+def test_assigned_grid_requires_explicit_empty_marker():
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content("<div class='e-grid'><div class='e-gridcontent'><table><tbody></tbody></table></div></div>")
+                grid = page.locator('.e-grid')
+                with pytest.raises(RuntimeError, match='chưa xác nhận tải xong'):
+                    await _wait_assigned_grid_ready(grid, 500)
+                await page.locator('tbody').evaluate("el => el.innerHTML = '<tr class=\"e-emptyrow\"><td>Không có dữ liệu</td></tr>'")
+                await grid.evaluate("el => el.ej2_instances = [{allowPaging:true, pageSettings:{totalRecordsCount:20,pageSize:10}}]")
+                with pytest.raises(RuntimeError, match='chưa xác nhận tải xong'):
+                    await _wait_assigned_grid_ready(grid, 500)
+                await grid.evaluate("el => delete el.ej2_instances")
+                await page.locator('tbody').evaluate("el => el.innerHTML = '<tr class=\"e-emptyrow\"><td>Không tìm thấy kết quả</td></tr>'")
+                await _wait_assigned_grid_ready(grid, 4000)
+                await page.locator('tbody').evaluate("el => el.innerHTML = '<tr class=\"e-groupcaptionrow\"><td><span class=\"e-recordplusexpand\"></span>Lê Đức Vinh</td></tr><tr class=\"e-emptyrow\"><td></td></tr>'")
+                with pytest.raises(RuntimeError, match='chưa xác nhận tải xong'):
+                    await _wait_assigned_grid_ready(grid, 500)
+            finally:
+                await browser.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('old_name', ['Lê Đức Vinh', 'Người khác'])
+def test_reassignment_deletes_grouped_old_owner_before_adding_new(monkeypatch, old_name):
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content("""<div id='frmGiaoViecVIP'><div class='list-actions-top'><a>Giao việc</a></div><table><tbody><tr id='mainrow' class='e-row'><td class='e-rowcell'>Phiếu</td></tr></tbody></table></div>
+                <div role='dialog'>Giao phiếu nhân viên
+                  <div class='e-grid'><div class='e-gridcontent'><table><tbody>
+                    <tr class='e-row'><td>VNP-TD/00099294 MN000010961</td></tr>
+                  </tbody></table></div></div>
+                  <div class='e-grid'><div class='e-gridheader'><span class='e-headertext'>Tên nhân viên Nhiệm vụ</span></div></div>
+                  <div id='assigned' class='e-grid'><div class='e-gridheader'><span class='e-headertext'>Số TT Ngày giao Nhiệm vụ</span></div>
+                    <div class='e-gridcontent'><table><tbody>
+                      <tr class='e-groupcaptionrow'><td>Lê Đức Vinh</td></tr>
+                      <tr class='e-row'><td>VNPT028797</td><td><div class='btn-danger' onclick="this.closest('tbody').innerHTML='&lt;tr class=e-emptyrow&gt;&lt;td&gt;Không tìm thấy kết quả&lt;/td&gt;&lt;/tr&gt;'">Xóa</div></td></tr>
+                    </tbody></table></div></div>
+                </div>""")
+                if old_name != 'Lê Đức Vinh':
+                    await page.locator('#assigned .e-groupcaptionrow td').evaluate(
+                        '(el, name) => el.textContent = name', old_name)
+                client = OneBSSClient(SimpleNamespace(config=SimpleNamespace(timeout_ms=4000)))
+                client.page = page
+                row = page.locator('#mainrow')
+                client.ensure_assignment_filters = AsyncMock()
+                client.clear_main_grid_filters = AsyncMock()
+                client.refresh_tickets = AsyncMock()
+                client._main_grid = AsyncMock(return_value=page.locator('#assigned'))
+                client._filter_main_grid_ticket = AsyncMock(return_value=row)
+                client._ticket_row = AsyncMock(return_value=row)
+                client._wait_for_ticket_detail = AsyncMock(return_value=True)
+                async def select_new(_name):
+                    assert await page.locator('#assigned tr.e-emptyrow').count() == 1
+                    return page.locator('[role=dialog]')
+                async def save_new(_dialog):
+                    await page.locator('#assigned tbody').evaluate("el => el.innerHTML = '<tr class=\"e-groupcaptionrow\"><td>Vũ Thế Ninh</td></tr><tr class=\"e-row\"><td>VNPT028786</td></tr>'")
+                client._select_single_assignee = select_new
+                client._save_and_send_sms = save_new
+                client._verify_reassignment_after_reload = AsyncMock()
+                monkeypatch.setattr('ats_onebss.browser._close_assignment_dialogs', AsyncMock())
+                monkeypatch.setattr('ats_onebss.browser._set_grid_row_selection', AsyncMock())
+                monkeypatch.setattr('ats_onebss.browser._visible_grid_row_index', AsyncMock(return_value=0))
+                ticket = Ticket('VNP-TD/00099294', 'MN000010961', 'Metronet')
+                if old_name == 'Lê Đức Vinh':
+                    await client.reassign(ticket, 'Lê Đức Vinh', 'Vũ Thế Ninh')
+                    assert await _assigned_name_count(page.locator('#assigned tr.e-row'), 'Lê Đức Vinh') == 0
+                    assert await _assigned_name_count(page.locator('#assigned tr.e-row'), 'Vũ Thế Ninh') == 1
+                    assert client._verify_reassignment_after_reload.await_count == 2
+                else:
+                    with pytest.raises(RuntimeError, match='Không xác định được người nhận cũ'):
+                        await client.reassign(ticket, 'Lê Đức Vinh', 'Vũ Thế Ninh')
+                    assert await _assigned_name_count(page.locator('#assigned tr.e-row'), 'Người khác') == 1
+                    assert await _assigned_name_count(page.locator('#assigned tr.e-row'), 'Vũ Thế Ninh') == 0
+            finally:
+                await browser.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('state, expected', [('empty', True), ('assigned', False), ('loading', None)])
+def test_confirm_no_assignee_requires_explicit_loaded_empty_grid(monkeypatch, state, expected):
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                content = {'empty': '<tr class="e-emptyrow"><td>Không có dữ liệu</td></tr>',
+                    'assigned': '<tr class="e-groupcaptionrow"><td>Nguyễn Hoàng Dương</td></tr><tr class="e-row"><td>VNPT</td></tr>',
+                    'loading': ''}[state]
+                await page.set_content("""<div id='frmGiaoViecVIP'><div class='list-actions-top'><a>Giao việc</a></div>
+                  <div id='main-grid' class='e-grid'><div class='e-gridcontent'><table><tbody>
+                  <tr id='mainrow' class='e-row'><td aria-label='V06/GH/261230/05506 column header Mã giao dịch bán'>V06/GH/261230/05506</td>
+                  <td aria-label='001446334CNTT column header Mã thuê bao bán'>001446334CNTT</td></tr>
+                  </tbody></table></div></div></div>
+                      <div role='dialog'>Giao phiếu nhân viên
+                      <div class='e-grid'><div class='e-gridcontent'><table><tbody><tr class='e-row'><td>V06/GH/261230/05506 001446334CNTT</td></tr></tbody></table></div></div>
+                  <div class='e-grid'><div class='e-gridheader'><span class='e-headertext'>Tên nhân viên Nhiệm vụ</span></div></div>
+                  <div id='assigned' class='e-grid'><div class='e-gridheader'><span class='e-headertext'>Số TT Ngày giao Nhiệm vụ</span></div>
+                  <div class='e-gridcontent'><table><tbody>""" + content + """</tbody></table></div></div></div>""")
+                client = OneBSSClient(SimpleNamespace(config=SimpleNamespace(timeout_ms=1800)))
+                client.page = page
+                client.ensure_assignment_filters = AsyncMock()
+                client.clear_main_grid_filters = AsyncMock()
+                client.ensure_unassigned_filters = AsyncMock()
+                client.refresh_tickets = AsyncMock()
+                client._main_grid = AsyncMock(return_value=page.locator('#main-grid'))
+                client._filter_main_grid_ticket = AsyncMock(return_value=page.locator('#mainrow'))
+                client._ticket_row = AsyncMock(return_value=page.locator('#mainrow'))
+                client._wait_for_ticket_detail = AsyncMock(return_value=True)
+                monkeypatch.setattr('ats_onebss.browser._close_assignment_dialogs', AsyncMock())
+                monkeypatch.setattr('ats_onebss.browser._set_grid_row_selection', AsyncMock())
+                monkeypatch.setattr('ats_onebss.browser._visible_grid_row_index', AsyncMock(return_value=0))
+                ticket = Ticket('V06/GH/261230/05506', '001446334CNTT', 'Voice Brandname')
+                if expected is None:
+                    with pytest.raises(RuntimeError, match='OneBSS chưa xác nhận'):
+                        await client.confirm_no_assignee(ticket)
+                else:
+                    assert await client.confirm_no_assignee(ticket) is expected
+                client.ensure_unassigned_filters.assert_awaited_once()
+            finally:
+                await browser.close()
+    asyncio.run(run())
+
+
+def test_confirm_no_assignee_checks_duplicate_rows_and_targets_empty_occurrence(monkeypatch):
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content("""<div id='frmGiaoViecVIP'>
+                  <div class='list-actions-top'><a>Giao việc</a></div>
+                  <div id='main-grid' class='e-grid'><div class='e-gridcontent'><table><tbody>
+                    <tr class='e-row' id='assigned-row'>
+                      <td class='e-rowcell' aria-label='V06/GH/261230/05506 column header Mã giao dịch bán'>V06/GH/261230/05506</td>
+                      <td aria-label='001446334CNTT column header Mã thuê bao bán'>001446334CNTT</td>
+                    </tr>
+                    <tr class='e-row' id='empty-row'>
+                      <td class='e-rowcell' aria-label='V06/GH/261230/05506 column header Mã giao dịch bán'>V06/GH/261230/05506</td>
+                      <td aria-label='001446334CNTT column header Mã thuê bao bán'>001446334CNTT</td>
+                    </tr>
+                  </tbody></table></div></div></div>
+                  <div role='dialog'>Giao phiếu nhân viên
+                    <div class='e-grid'><div class='e-gridcontent'><table><tbody>
+                      <tr class='e-row'><td>V06/GH/261230/05506 001446334CNTT</td></tr>
+                    </tbody></table></div></div>
+                    <div class='e-grid'><div class='e-gridheader'><span class='e-headertext'>Tên nhân viên Nhiệm vụ</span></div></div>
+                    <div id='assigned' class='e-grid'><div class='e-gridheader'><span class='e-headertext'>Số TT Ngày giao Nhiệm vụ</span></div>
+                      <div class='e-gridcontent'><table><tbody><tr class='e-row'><td>Lê Đức Tuấn</td></tr></tbody></table></div>
+                    </div>
+                  </div>
+                  <script>
+                    document.querySelector('#assigned-row td').onclick = () => {
+                      document.querySelector('#assigned tbody').innerHTML = '<tr class="e-row"><td>Lê Đức Tuấn</td></tr>';
+                    };
+                    document.querySelector('#empty-row td').onclick = () => {
+                      document.querySelector('#assigned tbody').innerHTML = '<tr class="e-emptyrow"><td>Không có dữ liệu</td></tr>';
+                    };
+                  </script>""")
+                client = OneBSSClient(SimpleNamespace(config=SimpleNamespace(timeout_ms=1800)))
+                client.page = page
+                client.ensure_assignment_filters = AsyncMock()
+                client.clear_main_grid_filters = AsyncMock()
+                client.ensure_unassigned_filters = AsyncMock()
+                client.refresh_tickets = AsyncMock()
+                client._main_grid = AsyncMock(return_value=page.locator('#main-grid'))
+                client._filter_main_grid_ticket = AsyncMock(return_value=page.locator('#assigned-row'))
+                client._wait_for_ticket_detail = AsyncMock(return_value=True)
+                monkeypatch.setattr('ats_onebss.browser._close_assignment_dialogs', AsyncMock())
+                monkeypatch.setattr('ats_onebss.browser._set_grid_row_selection', AsyncMock())
+                async def visible_row_index(row):
+                    return await row.evaluate(
+                        "element => Array.from(element.parentElement.children).indexOf(element)"
+                    )
+                monkeypatch.setattr(
+                    'ats_onebss.browser._visible_grid_row_index',
+                    AsyncMock(side_effect=visible_row_index),
+                )
+                ticket = Ticket('V06/GH/261230/05506', '001446334CNTT', 'Voice Brandname')
+                assert await client.confirm_no_assignee(ticket) is True
+                assert client._ticket_occurrence_hints[ticket.key] == 1
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("headers", [
@@ -70,32 +303,99 @@ def test_dialog_action_click_does_not_depend_on_viewport_coordinates(monkeypatch
     assert "getClientRects()" in action.script
 
 
-def test_grid_row_selection_uses_syncfusion_api_and_confirms_dom_state():
-    class Grid:
-        def __init__(self):
-            self.commands = []
-            self.state = {"selected": [], "checked": []}
+@pytest.mark.parametrize("shadow_checkbox", [False, True], ids=["legacy", "onebss-shadow-dom"])
+def test_selects_exact_batch_using_trusted_clicks_across_loading_and_rerender(shadow_checkbox):
+    from playwright.async_api import async_playwright
 
-        async def evaluate(self, script, indexes=None):
-            if indexes is not None:
-                self.commands.append((script, indexes))
-                self.state = {"selected": indexes, "checked": indexes}
-                return None
-            return self.state
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content("""
+                    <style>
+                      .overlay-common { display: none; position: fixed; inset: 0; z-index: 10; }
+                      .overlay-common.show { display: block; }
+                    </style>
+                    <div class="overlay-common"></div>
+                    <div id="grid"><div class="e-gridcontent">
+                      <table><tbody id="frozen"></tbody></table>
+                      <table><tbody>
+                        <tr class="e-row"><td>GD-0</td></tr>
+                        <tr class="e-row"><td>GD-1</td></tr>
+                        <tr class="e-row"><td>GD-2</td></tr>
+                      </tbody></table>
+                    </div></div>
+                    <button>Giao việc</button><div id="popup"></div>
+                    <script>
+                      const chosen = [true, false, false];
+                      const calls = [];
+                      const frozen = document.querySelector('#frozen');
+                      const overlay = document.querySelector('.overlay-common');
+                      const grid = document.querySelector('#grid');
+                      const shadowCheckbox = SHADOW_CHECKBOX;
+                      grid.ej2_instances = [{
+                        getSelectedRowIndexes: () => [1, 2],
+                        clearRowSelection: () => { throw Error('Grid API must not be called'); },
+                        selectRows: () => { throw Error('Grid API must not be called'); },
+                      }];
+                      function render() {
+                        frozen.innerHTML = chosen.map((checked, index) => shadowCheckbox
+                          ? '<tr class="e-row" aria-rowindex="' + index + '">' +
+                            '<td class="e-rowcell column-check-selected"><span></span></td></tr>'
+                          : '<tr class="e-row"><td class="e-gridchkbox"><label class="e-checkbox-wrapper">' +
+                            '<input type="checkbox" ' + (checked ? 'checked' : '') + '>' +
+                            '<span class="e-frame" style="display:inline-block;width:16px;height:16px"></span>' +
+                            '</label></td></tr>').join('');
+                        frozen.querySelectorAll('tr.e-row').forEach((row, index) => {
+                          let input = row.querySelector('input');
+                          if (shadowCheckbox) {
+                            const root = row.querySelector('td.column-check-selected > span')
+                              .attachShadow({mode: 'open'});
+                            root.innerHTML = '<span class="container right">' +
+                              '<input type="checkbox" class="control checkbox" aria-checked="' +
+                              chosen[index] + '"><span class="label"></span></span>';
+                            input = root.querySelector('input');
+                            input.checked = chosen[index];
+                          }
+                          input.onclick = event => {
+                            if (!event.isTrusted || overlay.classList.contains('show')) {
+                              event.preventDefault();
+                              return;
+                            }
+                            chosen[index] = input.checked;
+                            calls.push(index);
+                            overlay.classList.add('show');
+                            setTimeout(() => { render(); overlay.classList.remove('show'); }, 400);
+                          };
+                        });
+                      }
+                      render();
+                      document.querySelector('button').onclick = () => {
+                        document.querySelector('#popup').textContent =
+                          chosen.flatMap((checked, index) => checked ? ['GD-' + index] : []).join(',');
+                      };
+                    </script>
+                """.replace("SHADOW_CHECKBOX", str(shadow_checkbox).lower()))
+                await _set_grid_row_selection(page.locator("#grid"), [1, 2])
+                await page.get_by_role("button", name="Giao việc").click()
+                assert await page.locator("#popup").inner_text() == "GD-1,GD-2"
+                assert await page.evaluate("calls") == [0, 1, 2]
+                await _set_grid_row_selection(page.locator("#grid"), [1, 2])
+                assert await page.evaluate("calls") == [0, 1, 2]
+                await _set_grid_row_selection(page.locator("#grid"), [])
+                await page.get_by_role("button", name="Giao việc").click()
+                assert await page.locator("#popup").inner_text() == ""
+            finally:
+                await browser.close()
 
-    grid = Grid()
-
-    asyncio.run(_set_grid_row_selection(grid, [1, 4]))
-
-    assert grid.commands[0][1] == [1, 4]
-    assert "clearRowSelection" in grid.commands[0][0]
-    assert "selectRows(indexes)" in grid.commands[0][0]
+    asyncio.run(run())
 
 
 def test_visible_grid_row_index_uses_current_page_row_order():
     class Row:
         async def evaluate(self, script):
-            assert "querySelectorAll('tr.e-row')" in script
+            assert "querySelectorAll(':scope > tr.e-row')" in script
             return 2
 
     assert asyncio.run(_visible_grid_row_index(Row())) == 2
@@ -203,7 +503,8 @@ def test_reassignment_filter_changes_chua_giao_to_tat_ca(monkeypatch):
     assert select.selected == "Tất cả"
 
 
-def test_reassignment_verification_reopens_onebss_and_rejects_stale_owner(monkeypatch):
+@pytest.mark.parametrize("require_new", [True, False])
+def test_reassignment_verification_reopens_onebss_and_rejects_stale_owner(monkeypatch, require_new):
     events = []
 
     class Locator:
@@ -286,6 +587,7 @@ def test_reassignment_verification_reopens_onebss_and_rejects_stale_owner(monkey
     monkeypatch.setattr("ats_onebss.browser._set_grid_row_selection", set_selection)
     monkeypatch.setattr("ats_onebss.browser._visible_employee_grid", visible_employee_grid)
     monkeypatch.setattr("ats_onebss.browser._visible_assigned_grid", assigned_grid)
+    monkeypatch.setattr("ats_onebss.browser._wait_assigned_grid_ready", AsyncMock())
     monkeypatch.setattr("ats_onebss.browser._visible", visible)
     monkeypatch.setattr("ats_onebss.browser._assigned_name_count", name_count)
     monkeypatch.setattr("ats_onebss.browser._visible_grid_row_index", AsyncMock(return_value=0))
@@ -300,7 +602,7 @@ def test_reassignment_verification_reopens_onebss_and_rejects_stale_owner(monkey
     with pytest.raises(ReassignmentVerificationError, match="đọc lại OneBSS"):
         asyncio.run(
             client._verify_reassignment_after_reload(
-                ticket, "Lê Đức Tuấn", "Trần Thị Thu Hằng"
+                ticket, "Lê Đức Tuấn", "Trần Thị Thu Hằng", require_new=require_new
             )
         )
 
@@ -485,6 +787,38 @@ def test_activate_ticket_detail_retries_once_and_reports_loaded_values():
     assert result is None
     assert client._ticket_row.await_count == 2
     assert client._wait_for_ticket_detail.await_count == 2
+
+
+@pytest.mark.parametrize("location", [
+    "KCN Tràng Duệ - An Dương, CAQ An Dương",
+    "KCN VSIP, CATP Thủy Nguyên",
+    "KCN Đình Vũ, CAQ Hải An",
+])
+def test_verify_detail_accepts_missing_space_before_subscriber_address(location):
+    client = OneBSSClient(SimpleNamespace())
+    client.page = SimpleNamespace(
+        wait_for_function=AsyncMock(),
+        wait_for_timeout=AsyncMock(),
+    )
+    ticket = Ticket(
+        "GD-1", "TB-1", "MetroNet FE",
+        subscriber_name=f"Đồn Công an {location} Đ/c: Hải Phòng",
+    )
+    client._detail_value = AsyncMock(side_effect={
+        "Mã GD bán": "GD-1",
+        "Tên TB": f"Đồn Công an {location}Đ/c: Hải Phòng",
+    }.__getitem__)
+
+    assert asyncio.run(client._wait_for_ticket_detail(ticket))
+    client.page.wait_for_timeout.assert_awaited_once_with(750)
+
+
+def test_detail_subscriber_comparison_keeps_other_differences():
+    from ats_onebss.browser import _normalize_detail_subscriber_name
+
+    expected = _normalize_detail_subscriber_name("Đồn A Đ/c: Hải Phòng")
+    assert _normalize_detail_subscriber_name("Đồn BĐ/c: Hải Phòng") != expected
+    assert _normalize_detail_subscriber_name("Đồn AĐ/c: Ninh Bình") != expected
 
 
 def test_project_details_wait_for_form_to_refresh_instead_of_using_previous_ticket():
@@ -677,7 +1011,7 @@ def test_detail_value_reads_customer_from_real_split_column_dom():
     )
 
 
-def test_verified_subscriber_name_fills_blank_customer_name_for_project_check():
+def test_verified_subscriber_name_does_not_replace_blank_customer_name():
     class Cells:
         async def evaluate_all(self, _script):
             return [{
@@ -723,7 +1057,82 @@ def test_verified_subscriber_name_fills_blank_customer_name_for_project_check():
 
     result = asyncio.run(client.enrich_ticket_details([ticket], [project]))
 
-    assert result[0].customer_name == customer
+    assert result[0].customer_name == ""
+    assert result[0].subscriber_name == customer
+
+
+def test_split_onebss_grid_reads_ticket_and_preserves_automatic_checkbox():
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content("""
+                    <div id="grid">
+                      <div class="e-gridheader">
+                        <span class="e-headertext">Đơn vị giao</span>
+                        <span class="e-headertext">Mã giao dịch bán</span>
+                        <span class="e-headertext">Mã thuê bao bán</span>
+                        <span class="e-headertext">Dịch vụ</span>
+                        <span class="e-headertext">Tên thuê bao</span>
+                      </div>
+                      <div class="e-gridcontent">
+                        <table><tbody><tr class="e-row"><td>
+                          <input class="e-checkselect" type="checkbox">
+                        </td></tr></tbody></table>
+                        <table><tbody><tr class="e-row" id="ticket">
+                          <td aria-label="MegaWan column header Dịch vụ">MegaWan</td>
+                          <td aria-label="GD-1 column header Mã giao dịch bán">GD-1</td>
+                          <td aria-label="TB-1 column header Mã thuê bao bán">TB-1</td>
+                          <td aria-label="Thuê bao A column header Tên thuê bao">Thuê bao A</td>
+                          <td aria-label="30/12/2026 07:57:51 column header Ngày giao">30/12/2026 07:57:51</td>
+                        </tr></tbody></table>
+                      </div>
+                    </div>
+                    <div id="frmGiaoViecVIP">
+                      <div class="info-row"><span class="key">Mã GD bán</span><input></div>
+                      <div class="info-row"><span class="key">Tên thuê bao</span><input></div>
+                      <div class="info-row"><span class="key">Tên khách hàng</span><input></div>
+                    </div>
+                    <script>
+                        const grid = document.querySelector('#grid');
+                        const checkbox = grid.querySelector('input');
+                        grid.ej2_instances = [{
+                            clearRowSelection() { throw new Error('selection was already correct'); },
+                            selectRows() { throw new Error('selection was already correct'); },
+                            getSelectedRowIndexes() { return checkbox.checked ? [0] : []; },
+                        }];
+                        document.querySelector('#ticket').onclick = () => {
+                            checkbox.checked = true;
+                            const [transaction, subscriber, customer] =
+                                document.querySelectorAll('#frmGiaoViecVIP input');
+                            transaction.value = 'GD-1';
+                            subscriber.value = 'Thuê bao A';
+                            customer.value = 'Khách hàng B';
+                        };
+                    </script>
+                """)
+                client = OneBSSClient(SimpleNamespace())
+                client.page = page
+                grid = page.locator("#grid")
+                client._main_grid = AsyncMock(return_value=grid)
+                ticket, = await client.visible_tickets(refresh=False)
+                assert ticket.key == "GD-1|TB-1"
+                assert ticket.subscriber_name == "Thuê bao A"
+                assert ticket.service == "MegaWan"
+                assert ticket.raw["ngày giao"] == "30/12/2026 07:57:51"
+                row = await client._ticket_row(ticket)
+                await row.click()
+                assert await client._wait_for_ticket_detail(ticket)
+                assert await client._detail_value("Tên KH") == "Khách hàng B"
+                await _set_grid_row_selection(grid, [await _visible_grid_row_index(row)])
+
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
 
 
 def test_profile_lock_prevents_two_sessions(tmp_path: Path):

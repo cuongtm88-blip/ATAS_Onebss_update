@@ -22,6 +22,7 @@ from .telegram import (
     send_message,
     set_bot_commands,
 )
+from .text import unaccent
 
 
 MENU_KEYBOARD = {
@@ -92,7 +93,8 @@ def _lookup_text(rows: list[dict[str, str]], page: int = 0) -> str:
         lines.append(
             f"• Mã phiếu: {row['transaction_id']}\n"
             f"  Mã thuê bao: {row['subscriber_id'] or '—'}\n"
-            f"  Tên KH/TB: {row['customer_name'] or row['subscriber_name'] or '—'}\n"
+            f"  Tên khách hàng: {row['customer_name'] or '—'}\n"
+            f"  Tên thuê bao: {row['subscriber_name'] or '—'}\n"
             f"  Dịch vụ: {row['service'] or '—'}\n"
             f"  Người nhận gần nhất: {row['assignee'] or '—'}\n"
             f"  Trạng thái: {row.get('ticket_status', 'Đã giao')}"
@@ -101,17 +103,23 @@ def _lookup_text(rows: list[dict[str, str]], page: int = 0) -> str:
     return "\n".join(lines)
 
 
-def _find_all_ticket_rows(ledger, transaction_id: str) -> list[dict[str, str]]:
-    """Merge current unassigned queue with the latest locally confirmed assignments."""
-    code = transaction_id.strip().casefold()
-    if not code:
+def _find_all_ticket_rows(ledger, query: str) -> list[dict[str, str]]:
+    """Search assigned and unassigned tickets by any supported display field."""
+    needle = unaccent(query)
+    if not needle:
         return []
     merged: dict[tuple[str, str], dict[str, str]] = {}
-    for row in ledger.find_assignments(transaction_id):
+    for row in ledger.search_assignments(query):
         key = (row["transaction_id"].casefold(), row["subscriber_id"].casefold())
-        merged[key] = {**row, "ticket_status": "Đã giao"}
+        merged.setdefault(key, {**row, "ticket_status": "Đã giao"})
     for row in ledger.unassigned_rows():
-        if row["transaction_id"].casefold() != code:
+        if not any(
+            needle in unaccent(row.get(field) or "")
+            for field in (
+                "transaction_id", "subscriber_id", "customer_name",
+                "subscriber_name", "service",
+            )
+        ):
             continue
         key = (row["transaction_id"].casefold(), row["subscriber_id"].casefold())
         merged[key] = {
@@ -230,6 +238,7 @@ def _current_unassigned_row(config_path: Path, transaction_id: str, subscriber_i
 def _handle_bot_message(
     text: str, chat_id: str, region_key: str, token: str,
     data_root: Path, region, members: tuple[str, ...], states: dict[str, dict],
+    *, log=None,
 ) -> tuple[bool, str | None]:
     """Handle an authorized chat message; return (resume_requested, reply)."""
     from datetime import date
@@ -251,21 +260,20 @@ def _handle_bot_message(
     if normalized in {"/huy", "hủy", "huy", "❌ hủy"}:
         state.clear()
         return False, "Đã hủy thao tác đang nhập."
-    if normalized in {"🔐 login", "/resume"}:
-        state.clear()
-        return True, None
-    if normalized in {"▶️ bắt đầu tự động", "/chay", "/batdau"}:
-        from .config import load_config
-        from .ledger import Ledger
-
-        Ledger(load_config(region.config_path).database).set_dispatch_paused(False)
+    if normalized in {"🔐 login", "/resume", "▶️ bắt đầu tự động", "/chay", "/batdau"}:
+        message = Ledger(load_config(region.config_path).database, initialize=False).set_dispatch_paused(
+            False, source=f"Telegram {normalized}",
+        )
+        if message and log:
+            log(message)
         state.clear()
         return True, None
     if normalized in {"⏸ dừng tự động", "/dung", "/pause"}:
-        from .config import load_config
-        from .ledger import Ledger
-
-        Ledger(load_config(region.config_path).database).set_dispatch_paused(True)
+        message = Ledger(load_config(region.config_path).database, initialize=False).set_dispatch_paused(
+            True, source=f"Telegram {normalized}",
+        )
+        if message and log:
+            log(message)
         state.clear()
         return False, (
             "Đã yêu cầu tạm dừng giao tự động. App sẽ dừng an toàn trước lô kế tiếp; "
@@ -293,7 +301,10 @@ def _handle_bot_message(
     if normalized in {"🔎 tìm phiếu", "/tim"}:
         state.clear()
         state["flow"] = "lookup"
-        return False, "Gửi mã giao dịch cần tìm."
+        return False, (
+            "Gửi nội dung cần tìm trong Mã giao dịch, Mã thuê bao, Tên khách hàng, "
+            "Tên thuê bao, Dịch vụ hoặc Người thực hiện. Có thể gửi một phần nội dung."
+        )
     if normalized in {"🔁 giao lại phiếu", "/giaolai"}:
         state.clear()
         state["flow"] = "reassign_ticket"
@@ -301,7 +312,8 @@ def _handle_bot_message(
     if normalized in {"🏖 thêm nghỉ phép", "/nghiphep"}:
         state.clear()
         state["flow"] = "leave_member"
-        return False, "Gửi đúng tên nhân sự muốn thêm lịch nghỉ."
+        state["reply_markup"] = _member_markup(members, prefix="mlv")
+        return False, "Chọn nhân sự muốn thêm lịch nghỉ bên dưới hoặc gửi đúng tên."
     if normalized in {"🗂 phiếu chưa giao", "/chuagiao", "/chua_giao"}:
         state.clear()
         config = load_config(region.config_path)
@@ -348,9 +360,10 @@ def _handle_bot_message(
             )
             return False, "Mã phiếu có nhiều thuê bao; gửi mã thuê bao cần giao lại:\n" + options
         state.update(flow="reassign_member", row=rows[0])
+        state["reply_markup"] = _member_markup(members, prefix="mbr")
         return False, (
             f"Phiếu {rows[0]['transaction_id']} / {rows[0]['subscriber_id']} hiện app ghi nhận "
-            f"người nhận {rows[0]['assignee']}. Gửi tên nhân sự nhận mới."
+            f"người nhận {rows[0]['assignee']}. Chọn nhân sự nhận mới bên dưới hoặc gửi tên."
         )
     if flow == "reassign_subscriber":
         rows = state.get("rows", [])
@@ -358,7 +371,11 @@ def _handle_bot_message(
         if row is None:
             return False, "Không khớp mã thuê bao trong kết quả. Gửi đúng mã hoặc /huy."
         state.update(flow="reassign_member", row=row)
-        return False, f"Phiếu đang ghi nhận {row['assignee']}. Gửi tên nhân sự nhận mới."
+        state["reply_markup"] = _member_markup(members, prefix="mbr")
+        return False, (
+            f"Phiếu đang ghi nhận {row['assignee']}. "
+            "Chọn nhân sự nhận mới bên dưới hoặc gửi tên."
+        )
     if flow == "reassign_member":
         member = _matching_member(text, members)
         if member is None:
@@ -367,6 +384,7 @@ def _handle_bot_message(
         if member.casefold() == row["assignee"].casefold():
             state.clear()
             return False, "Phiếu hiện đã ghi nhận người này; không cần giao lại."
+        state.pop("reply_markup", None)
         state.update(flow="reassign_confirm", requested=member)
         return False, (
             f"Xác nhận yêu cầu giao lại {row['transaction_id']} / {row['subscriber_id']}\n"
@@ -395,6 +413,7 @@ def _handle_bot_message(
         member = _matching_member(text, members)
         if member is None:
             return False, "Tên nhân sự không có trong danh sách Miền Bắc. Gửi lại tên chính xác hoặc /huy."
+        state.pop("reply_markup", None)
         state.update(flow="leave_dates", member=member)
         return False, "Gửi ngày bắt đầu và kết thúc theo dạng YYYY-MM-DD | YYYY-MM-DD."
     if flow == "leave_dates":
@@ -469,6 +488,46 @@ def _handle_bot_callback(
         return None, None, "Chat này không được phép dùng menu ATS OneBSS."
     data = str(callback.get("data", ""))
     state = states.get(chat_id, {})
+    if data == "mbr:cancel":
+        states.pop(chat_id, None)
+        return "Đã hủy yêu cầu giao lại phiếu.", None, "Đã hủy."
+    if data.startswith("mbr:m:"):
+        if state.get("flow") != "reassign_member":
+            return "Yêu cầu giao lại đã hết phiên. Hãy bắt đầu lại.", None, "Thao tác hết phiên."
+        try:
+            requested = members[int(data.rsplit(":", 1)[1])]
+            row = state["row"]
+        except (ValueError, IndexError, KeyError, TypeError):
+            return "Không xác định được nhân sự. Hãy mở lại yêu cầu giao lại.", None, "Nhân sự không hợp lệ."
+        if requested.casefold() == row["assignee"].casefold():
+            states.pop(chat_id, None)
+            return "Phiếu hiện đã ghi nhận người này; không cần giao lại.", None, "Người nhận không đổi."
+        state.pop("reply_markup", None)
+        state.update(flow="reassign_confirm", requested=requested)
+        return (
+            f"Xác nhận yêu cầu giao lại {row['transaction_id']} / {row['subscriber_id']}\n"
+            f"Từ: {row['assignee']}\nĐến: {requested}\n"
+            "Gửi /xacnhan để đưa vào hàng đợi hoặc /huy để hủy.",
+            None,
+            f"Đã chọn {requested}.",
+        )
+    if data == "mlv:cancel":
+        states.pop(chat_id, None)
+        return "Đã hủy thêm lịch nghỉ.", None, "Đã hủy."
+    if data.startswith("mlv:m:"):
+        if state.get("flow") != "leave_member":
+            return "Yêu cầu thêm lịch nghỉ đã hết phiên. Hãy bắt đầu lại.", None, "Thao tác hết phiên."
+        try:
+            member = members[int(data.rsplit(":", 1)[1])]
+        except (ValueError, IndexError, TypeError):
+            return "Không xác định được nhân sự. Hãy mở lại danh sách.", None, "Nhân sự không hợp lệ."
+        state.pop("reply_markup", None)
+        state.update(flow="leave_dates", member=member)
+        return (
+            f"Đã chọn {member}. Gửi ngày bắt đầu và kết thúc theo dạng YYYY-MM-DD | YYYY-MM-DD.",
+            None,
+            f"Đã chọn {member}.",
+        )
     if data == "mbs:noop":
         return None, None, ""
     if data.startswith("mbs:p:"):
@@ -861,17 +920,13 @@ def run_supervisor(region_key: str) -> None:
                     try:
                         resume_requested, reply = _handle_bot_message(
                             message_text, chat_id, region_key, token, data_root,
-                            region, members, conversations,
+                            region, members, conversations, log=log,
                         )
                     except Exception as error:
                         log(f"Lỗi xử lý menu Telegram: {type(error).__name__}: {error}")
                         reply = "Không xử lý được yêu cầu. Kiểm tra nhật ký app hoặc thử lại."
                         resume_requested = False
                     if resume_requested:
-                        from .config import load_config
-                        from .ledger import Ledger
-
-                        Ledger(load_config(region.config_path).database).set_dispatch_paused(False)
                         if _active_worker(state_path):
                             reply = "Đã tiếp tục giao tự động. App đang chạy sẽ tiếp tục ở ranh giới xử lý an toàn kế tiếp."
                         else:

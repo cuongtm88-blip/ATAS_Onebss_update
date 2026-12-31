@@ -45,8 +45,9 @@ class IngestApiClient:
     async def push_pending(self, records: list[dict[str, str]]) -> dict[str, Any]:
         if not self.enabled or not records:
             return {"invalid": []}
-        tickets = [
-            {
+        tickets = []
+        for row in records:
+            ticket = {
                 "Ngày giao": row.get("sheet_timestamp", ""),
                 "Mã giao dịch": row.get("transaction_id", ""),
                 "Mã thuê bao": row.get("subscriber_id", ""),
@@ -58,8 +59,11 @@ class IngestApiClient:
                 "Loại HĐ": row.get("contract_type", ""),
                 "Địa chỉ lắp đặt": row.get("labor_address", ""),
             }
-            for row in records
-        ]
+            previous_assignee = row.get("api_previous_assignee", "")
+            if str(row.get("api_reassignment", "0")) == "1":
+                ticket["Loại cập nhật"] = "Giao lại"
+                ticket["Người thực hiện trước"] = previous_assignee
+            tickets.append(ticket)
         return await asyncio.to_thread(self._post, tickets)
 
     def _post(self, tickets: list[dict[str, str]]) -> dict[str, Any]:

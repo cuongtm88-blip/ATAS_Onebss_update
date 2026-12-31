@@ -49,7 +49,8 @@ jobs:
           test -f "$extracted/Contents/Resources/project_rules.toml"
           ! find "$extracted" -iname 'Giao phiếu_demo2.xlsx' -print -quit | grep -q .
           grep -q '^file = "Giao phiếu.xlsx"$' "$extracted/Contents/Resources/config.toml"
-          grep -q '^read_batch_size = 5$' "$extracted/Contents/Resources/config.toml"
+          grep -q '^batch_size = 10$' "$extracted/Contents/Resources/config.toml"
+          grep -q '^read_batch_size = 10$' "$extracted/Contents/Resources/config.toml"
           grep -q '^read_batch_threshold = 19$' "$extracted/Contents/Resources/config.toml"
           grep -q 'Cục Tin Học Và Thống Kê Tài Chính' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'TRUYỀN HÌNH CÁP SAIGONTOURIST' "$extracted/Contents/Resources/project_rules.toml"
@@ -57,7 +58,7 @@ jobs:
           grep -q 'Viễn Thông Quốc Tế Fpt (triển Khai Cho Tp Bank)' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'allow_assignee_outside_group = true' "$extracted/Contents/Resources/project_rules.toml"
           grep -q 'required_service_groups = \["Fiber", "Mega NT", "Mega LT", "Kênh Thuê Riêng", "Internet trực tiếp"\]' "$extracted/Contents/Resources/project_rules.toml"
-          uv run python -c 'from ats_onebss.rules import load_rules; from pathlib import Path; import sys; rules=load_rules(Path(sys.argv[1])); assert len(rules) == 69; print(f"Verified packaged rules: {len(rules)}")' "$extracted/Contents/Resources/assignment_rules.xlsx"
+          uv run python -c 'from ats_onebss.rules import load_rules; from pathlib import Path; import sys; rules=load_rules(Path(sys.argv[1])); assert len(rules) == 73; print(f"Verified packaged rules: {len(rules)}")' "$extracted/Contents/Resources/assignment_rules.xlsx"
           uv run python - "$extracted/Contents/Resources/project_rules.toml" <<'PY'
           import sys
           import tomllib
@@ -140,6 +141,7 @@ jobs:
               lookup_text = find_code(remote, "_lookup_text")
               set_bot_commands = find_code(telegram_module, "set_bot_commands")
               find_assignments = find_code(ledger_module, "find_assignments")
+              search_assignments = find_code(ledger_module, "search_assignments")
               assert bot_handler and all(
                   contains_constant(bot_handler, name)
                   for name in (
@@ -151,7 +153,14 @@ jobs:
                   "_find_all_ticket_rows", "_lookup_markup", "lookup_results",
                   "set_dispatch_paused", "remote-command-",
               } <= set(bot_handler.co_names) | set(bot_handler.co_consts)
-              assert lookup_rows and {"find_assignments", "unassigned_rows"} <= set(lookup_rows.co_names)
+              assert lookup_rows and {"search_assignments", "unassigned_rows"} <= set(lookup_rows.co_names)
+              assert search_assignments and all(
+                  field in repr(search_assignments.co_consts)
+                  for field in (
+                      "transaction_id", "subscriber_id", "customer_name",
+                      "subscriber_name", "service", "assignee",
+                  )
+              )
               assert lookup_markup and "_ticket_callback_ref" in lookup_markup.co_names
               assert lookup_markup and any(
                   isinstance(value, tuple) and "callback_data" in value
@@ -515,7 +524,7 @@ jobs:
               print("Verified packaged Syncfusion Grid selection API and rendered checkbox state check.")
               print("Verified packaged calendar sync crash recovery before OneBSS startup and during cycles.")
               print("Verified packaged canonical-service ticket cohort pinning.")
-              print("Verified packaged Telegram lookup across assigned/unassigned tickets and status-specific action buttons.")
+              print("Verified packaged Telegram lookup across six fields and assigned/unassigned status-specific actions.")
               print("Verified packaged Telegram remote start/stop and idle-only update request with result reporting.")
               print("Verified packaged Telegram listener version/status, scoped stop and current-version restart controls.")
               print("Verified packaged Telegram menu groups unassigned/read-ticket controls on one row.")

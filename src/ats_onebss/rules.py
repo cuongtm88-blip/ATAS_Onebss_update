@@ -79,6 +79,7 @@ def load_project_rules(path: str | Path | None) -> list[ProjectRule]:
         routes = tuple(
             ProjectRoute(
                 assignee=str(route.get("assignee", "")).strip(),
+                rotation_key=str(route.get("rotation_key", "")).strip(),
                 locations=tuple(
                     str(value).strip() for value in route.get("locations", []) if str(value).strip()
                 ),
@@ -197,7 +198,7 @@ def match_project_rule(
                     return ProjectMatch(
                         rule.name if rule.is_project else "", candidates[0],
                         candidates, rule.is_project, rule.name,
-                        rule.allow_assignee_outside_group,
+                        rule.allow_assignee_outside_group, route.rotation_key,
                     )
         shown_value = getattr(ticket, rule.route_field, "")
         raise RuleError(

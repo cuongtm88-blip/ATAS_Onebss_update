@@ -507,7 +507,7 @@ def test_install_rules_file_accepts_group_percentage_workbook(tmp_path):
     backup = gui.install_rules_file(source, target)
 
     assert backup is None
-    assert len(gui.load_rules(target)) == 69
+    assert len(gui.load_rules(target)) == 73
 
 
 def test_prepare_runtime_root_migrates_legacy_config_without_deleting_legacy_workbook(
@@ -637,3 +637,29 @@ def test_unassigned_snapshot_does_not_rebuild_table_when_unchanged(tmp_path, mon
 
     assert calls["clear"] == 0
     assert "phiếu chưa giao" in calls["status"]
+
+
+def test_tpb_fti_route_revision_migrates_existing_rules_once(tmp_path):
+    runtime = tmp_path / "project_rules.toml"
+    bundle = Path(__file__).parents[1] / "project_rules.toml"
+    other = (
+        '[[projects]]\nname = "Quy tắc riêng"\ncontains = "Khách riêng"\n'
+        'match_fields = ["customer_name"]\nfixed_assignee = "An"\n'
+    )
+    legacy = (
+        '[[projects]]\nname = "Dự án TPB_FTI"\n'
+        'contains = ["Viễn Thông Quốc Tế Fpt (triển Khai Cho Tp Bank)"]\n'
+        'match_fields = ["customer_name"]\nroute_field = "labor_address"\n'
+        '[[projects.routes]]\nlocations = ["Hà Nội"]\nassignee = "Vũ Thế Ninh"\n'
+    )
+    runtime.write_text(other + "\n" + legacy, encoding="utf-8")
+
+    backup = gui.sync_missing_project_rules(runtime, bundle)
+
+    assert backup.read_text(encoding="utf-8") == other + "\n" + legacy
+    assert other in runtime.read_text(encoding="utf-8")
+    rules = gui.load_project_rules(runtime)
+    hanoi = next(route for rule in rules if rule.name == "Dự án TPB_FTI"
+                 for route in rule.routes if route.rotation_key)
+    assert len(hanoi.assignees) == 10
+    assert gui.sync_missing_project_rules(runtime, bundle) is None

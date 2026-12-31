@@ -128,7 +128,7 @@ def test_menu_handler_starts_lookup_and_reassignment_flows():
     )
     assert not is_resume
     assert states["12345"]["flow"] == "lookup"
-    assert "mã giao dịch" in reply
+    assert "mã giao dịch" in reply.casefold()
 
 
 def test_lookup_merges_assigned_and_unassigned_by_transaction_and_subscriber(tmp_path):
@@ -152,6 +152,37 @@ def test_lookup_merges_assigned_and_unassigned_by_transaction_and_subscriber(tmp
     assert markup["inline_keyboard"][1][0]["callback_data"].startswith("mbs:a:1:")
     text = remote._lookup_text(rows)
     assert "Khách A" in text and "Khách B" in text
+
+
+def test_lookup_searches_all_six_ticket_fields(tmp_path):
+    ledger = Ledger(tmp_path / "lookup-fields.db")
+    assigned = ledger.stage(Assignment(
+        Ticket(
+            "GD-200", "TB-1", "Fiber", customer_name="Công ty Ánh Dương",
+            subscriber_name="Đường truyền kế toán",
+        ),
+        ("Nguyễn Duy Thành",), Decimal("17"), 3,
+    ))
+    ledger.mark(assigned, "onebss_saved")
+    ledger.remember_unassigned([
+        Ticket(
+            "GD-201", "TB-2", "Mega NT", customer_name="Công ty Sao Mai",
+            subscriber_name="Đường truyền dự phòng",
+        ),
+    ], {"GD-201|TB-2": "Thiếu quy tắc"})
+
+    searches = {
+        "gd-200": "GD-200",
+        "tb-1": "GD-200",
+        "ánh dương": "GD-200",
+        "kế toán": "GD-200",
+        "fiber": "GD-200",
+        "duy thành": "GD-200",
+        "sao mai": "GD-201",
+    }
+    for query, expected_transaction in searches.items():
+        rows = remote._find_all_ticket_rows(ledger, query)
+        assert [row["transaction_id"] for row in rows] == [expected_transaction]
 
 
 def test_remote_start_and_stop_toggle_dispatch_pause(tmp_path, monkeypatch):
@@ -312,7 +343,17 @@ def test_telegram_reassignment_requires_confirmation_and_queues_existing_worker(
     start = remote._handle_bot_message("/giaolai", *args)
     assert not start[0] and "Gửi mã giao dịch" in start[1]
     ticket = remote._handle_bot_message("GD-100", *args)
-    assert "người nhận An" in ticket[1] and "Gửi tên nhân sự" in ticket[1]
+    assert "người nhận An" in ticket[1] and "Chọn nhân sự nhận mới" in ticket[1]
+    assert [button["text"] for row in states["123"]["reply_markup"]["inline_keyboard"][:-1]
+            for button in row] == ["An", "Bình"]
+    callback = {"callback_query": {
+        "message": {"chat": {"id": "123", "type": "private"}},
+        "data": "mbr:m:1",
+    }}
+    selected, markup, _ack = remote._handle_bot_callback(
+        callback, "123", region, ("An", "Bình"), states, data_root
+    )
+    assert "Đến: Bình" in selected and markup is None
     reply = remote._handle_bot_message("Bình", *args)[1]
     assert "Gửi /xacnhan" in reply
     assert ledger.next_reassignment() is None
@@ -335,6 +376,7 @@ def test_telegram_leave_flow_saves_calendar_entry(tmp_path, monkeypatch):
             ("Phạm Thị Duyên",), states)
 
     remote._handle_bot_message("/nghiphep", *args)
+    assert states["123"]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Phạm Thị Duyên"
     assert "YYYY-MM-DD" in remote._handle_bot_message("Phạm Thị Duyên", *args)[1]
     remote._handle_bot_message("2026-12-10 | 2026-12-10", *args)
     assert "phần trăm" in remote._handle_bot_message("full", *args)[1]
@@ -348,6 +390,28 @@ def test_telegram_leave_flow_saves_calendar_entry(tmp_path, monkeypatch):
         "end_date": "2026-12-10", "session": "full",
         "deduction_percent": "3",
     }
+
+
+def test_telegram_leave_flow_can_choose_member_from_inline_list(tmp_path, monkeypatch):
+    config = SimpleNamespace(
+        database=tmp_path / "north.db", attendance_calendar_file=tmp_path / "attendance.json",
+    )
+    monkeypatch.setattr("ats_onebss.config.load_config", lambda _path: config)
+    region = SimpleNamespace(config_path=tmp_path / "config.toml")
+    states = {"123": {"flow": "leave_member"}}
+    callback = {"callback_query": {
+        "message": {"chat": {"id": "123", "type": "private"}},
+        "data": "mlv:m:1",
+    }}
+
+    reply, markup, _ack = remote._handle_bot_callback(
+        callback, "123", region, ("An", "Bình"), states, tmp_path / "support"
+    )
+
+    assert "Đã chọn Bình" in reply
+    assert markup is None
+    assert states["123"]["flow"] == "leave_dates"
+    assert states["123"]["member"] == "Bình"
 
 
 def test_notifier_suppresses_immediate_duplicate(monkeypatch):

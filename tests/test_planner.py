@@ -16,6 +16,32 @@ def test_sheet_ratios_override_point_order_and_plan_one_ticket():
     assert len(result) == 1 and result[0].assignees == ("Bình",)
 
 
+def test_ticket_rule_errors_are_reported_and_eligible_tickets_continue():
+    bad_balance = ServiceRule(8, "Fiber", Decimal(30), "", (
+        Member("An", "Nhóm 1", "Chính"), Member("Bình", "Nhóm 1", "Chính")))
+    good_rule = ServiceRule(9, "Metronet", Decimal(10), "", (
+        Member("Minh", "Nhóm 1", "Chính"), Member("Hà", "Nhóm 1", "Chính")))
+    balance = SheetBalance({}, {
+        member_score_key("Nhóm 1", "An"): Decimal("0.8"),
+        member_score_key("Nhóm 1", "Minh"): Decimal("0.5"),
+        member_score_key("Nhóm 1", "Hà"): Decimal("1.0"),
+    })
+    missing_rule = Ticket("GD1", "TB1", "Dịch vụ chưa cấu hình")
+    missing_ratio = Ticket("GD2", "TB2", "Fiber")
+    eligible = Ticket("GD3", "TB3", "Metronet")
+    skipped = {}
+
+    result = plan_assignments(
+        [missing_rule, missing_ratio, eligible], [bad_balance, good_rule], balance,
+        skipped_reasons=skipped,
+    )
+
+    assert [(item.ticket.key, item.assignees) for item in result] == [(eligible.key, ("Minh",))]
+    assert "Không tìm thấy quy tắc" in skipped[missing_rule.key]
+    assert "Không có tỷ lệ dòng 5" in skipped[missing_ratio.key]
+    assert len(skipped) == 2
+
+
 def test_sheet_ratio_is_adjusted_for_attendance_and_uses_group_specific_value():
     rule = ServiceRule(3, "Fiber", Decimal(17), "", (
         Member("Lê Đức Tuấn", "Nhóm 1", "Chính"), Member("An", "Nhóm 1", "Chính")))
@@ -730,6 +756,37 @@ def test_returned_voice_xu_ly_keeps_google_sheet_assignee():
     assert result[0].sheet_reassignment is True
 
 
+def test_voice_xu_ly_replay_keeps_processing_owner_when_sheet_records_both_roles():
+    from ats_onebss.browser import _sheet_assignment_index
+
+    supervisor = "Lê Đức Tuấn"
+    processor = "Ngô Thùy Trang"
+    voice_rules = [
+        ServiceRule(10, "Voice Brandname", Decimal(20), 'Cột VIP xử lý = "Giam sat"',
+                    (Member(supervisor, "Nhóm 2", "Chính", Decimal(1)),)),
+        ServiceRule(11, "Voice Brandname", Decimal(20), 'Cột VIP xử lý = "Xu ly"',
+                    (Member(processor, "Nhóm 2", "Chính", Decimal("0.33")),)),
+    ]
+    fiber_rule = ServiceRule(12, "Fiber", Decimal(17), "",
+                             (Member(supervisor, "Nhóm 1", "Chính"),))
+    voice = Ticket("GD1", "TB1", "Voice Brandname", vip_status="Xu ly")
+    fiber = Ticket("GD2", "TB2", "Fiber")
+    for recorded_owners in [(processor, supervisor), (supervisor, processor)]:
+        history = _sheet_assignment_index([("Tháng 12/2026", [
+            ["22/12/2026 08:08", "GD1", "TB1", "Voice Brandname", owner]
+            for owner in recorded_owners
+        ])])
+        skipped = {}
+        plan = plan_assignments(
+            [voice, fiber], [*voice_rules, fiber_rule], SheetBalance({}, {}),
+            preferred_assignees=history, skipped_reasons=skipped,
+            max_sheet_balance_assignments=2,
+        )
+        assert [item.assignees for item in plan] == [(processor,), (supervisor,)]
+        assert plan[0].sheet_existing and plan[0].sheet_reassignment
+        assert not skipped
+
+
 def test_unknown_voice_vip_with_sheet_history_is_reported_as_skipped():
     ticket = Ticket("GD1", "TB1", "Voice Brandname", vip_status="")
     voice_rules = [
@@ -883,3 +940,75 @@ def test_stale_sheet_cohort_owner_is_skipped_without_stopping_other_tickets():
     assert [item.ticket.key for item in result] == [independent.key]
     assert "Lương Tuấn Thanh" in skipped[conflict.key]
     assert "workbook" in skipped[conflict.key]
+
+
+def test_multi_assignee_project_uses_sheet_ratios_from_actual_member_group():
+    fiber = ServiceRule(
+        3, "Fiber", Decimal(17), "",
+        (Member("Đào Anh Vũ", "Nhóm 1", "Chính"),),
+        service_group="Fiber",
+    )
+    other = ServiceRule(
+        4, "Mega NT", Decimal(17), "",
+        (Member("Vũ Thế Ninh", "Nhóm 1", "Chính"),),
+    )
+    project = ProjectRule(
+        name="Dự án TPB_FTI",
+        contains="TP Bank",
+        match_fields=("customer_name",),
+        priority=95,
+        route_field="labor_address",
+        routes=(ProjectRoute(locations=("Hà Nội",), assignees=("Vũ Thế Ninh", "Đào Anh Vũ")),),
+        required_service_groups=("Fiber",),
+    )
+    ticket = Ticket(
+        "GD-TPB", "TB-TPB", "Fiber",
+        customer_name="TP Bank", labor_address="Hà Nội",
+    )
+    balance = SheetBalance({}, {
+        member_score_key("Nhóm 1", "Vũ Thế Ninh"): Decimal("0.8"),
+        member_score_key("Nhóm 1", "Đào Anh Vũ"): Decimal("1.2"),
+    })
+
+    result = plan_assignments(
+        [ticket], [fiber, other], initial_scores=balance, project_rules=[project],
+    )
+
+    assert result[0].assignees == ("Vũ Thế Ninh",)
+    assert result[0].project_name == "Dự án TPB_FTI"
+
+
+def test_project_rotation_survives_replanning_and_skips_leave(tmp_path):
+    from pathlib import Path
+
+    from ats_onebss.ledger import Ledger
+    from ats_onebss.rules import load_project_rules
+
+    projects = load_project_rules(Path(__file__).parents[1] / "project_rules.toml")
+    tpb = next(project for project in projects if project.name == "Dự án TPB_FTI")
+    order = next(route.assignees for route in tpb.routes if route.rotation_key)
+    rule = ServiceRule(3, "Fiber", Decimal(17), "", tuple(
+        Member(name, "Nhóm 1", "Chính") for name in order
+    ), service_group="Fiber")
+    ledger = Ledger(tmp_path / "ledger.db")
+    assigned = []
+    for index in range(12):
+        ticket = Ticket(
+            str(index), str(index), "Fiber", customer_name=tpb.contains,
+            labor_address="Cùng một địa chỉ tại Hà Nội",
+        )
+        result = plan_assignments(
+            [ticket], [rule], initial_scores=SheetBalance({}, {}),
+            project_rules=projects, cohort_assignees={},
+            excluded_members=(order[1],),
+            project_rotation_owners=Ledger(ledger.path, initialize=False).project_rotation_owners(),
+        )
+        (assignment,) = result
+        assert not assignment.cohort_key
+        before = ledger.project_rotation_owners()
+        saved = ledger.stage(assignment)
+        assert ledger.project_rotation_owners() == before
+        ledger.mark(saved, "onebss_saved")
+        assigned.extend(assignment.assignees)
+    expected = (order[0], *order[2:])
+    assert assigned == list((*expected, *expected[:3]))

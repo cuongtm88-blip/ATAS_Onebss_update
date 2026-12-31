@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .models import Assignment, Ticket
 from .ticket_region import sheet_count_status
-from .text import assignment_cohort_key, normalize, ticket_identity
+from .text import assignment_cohort_key, normalize, ticket_identity, unaccent
 
 
 class Ledger:
@@ -20,8 +20,8 @@ class Ledger:
             self._initialize()
 
     @contextmanager
-    def connect(self):
-        connection = sqlite3.connect(self.path)
+    def connect(self, *, timeout: float = 5.0):
+        connection = sqlite3.connect(self.path, timeout=timeout)
         try:
             yield connection
             connection.commit()
@@ -43,6 +43,8 @@ class Ledger:
                     onebss_saved INTEGER NOT NULL DEFAULT 0,
                     sheet_saved INTEGER NOT NULL DEFAULT 0,
                     api_saved INTEGER NOT NULL DEFAULT 1,
+                    api_reassignment INTEGER NOT NULL DEFAULT 0,
+                    api_previous_assignee TEXT NOT NULL DEFAULT '',
                     sms_clicked INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     PRIMARY KEY (ticket_key, assignee)
@@ -103,6 +105,14 @@ class Ledger:
                 # enabled; only assignments staged by the new version opt in.
                 db.execute(
                     "ALTER TABLE assignments ADD COLUMN api_saved INTEGER NOT NULL DEFAULT 1"
+                )
+            if "api_reassignment" not in columns:
+                db.execute(
+                    "ALTER TABLE assignments ADD COLUMN api_reassignment INTEGER NOT NULL DEFAULT 0"
+                )
+            if "api_previous_assignee" not in columns:
+                db.execute(
+                    "ALTER TABLE assignments ADD COLUMN api_previous_assignee TEXT NOT NULL DEFAULT ''"
                 )
             if "project_name" not in columns:
                 db.execute(
@@ -338,8 +348,7 @@ class Ledger:
         return True
 
     def claim_unassigned_read(self) -> bool:
-        with self.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with self.connect(timeout=0.25) as db:
             row = db.execute(
                 "SELECT control_value FROM app_controls WHERE control_key='manual_unassigned_read'"
             ).fetchone()
@@ -349,11 +358,14 @@ class Ledger:
             if state.get("status") != "queued":
                 return False
             state.update(status="reading", started_at=datetime.now(timezone.utc).isoformat())
-            db.execute(
-                "UPDATE app_controls SET control_value=? WHERE control_key='manual_unassigned_read'",
-                (json.dumps(state),),
-            )
-        return True
+            # Poll without a write lock when idle. Claim only the exact request
+            # read above so two workers cannot both claim the same request.
+            claimed = db.execute(
+                """UPDATE app_controls SET control_value=?
+                   WHERE control_key='manual_unassigned_read' AND control_value=?""",
+                (json.dumps(state), row[0]),
+            ).rowcount
+        return claimed == 1
 
     def finish_unassigned_read(
         self, *, count: int | None = None, error: str = ""
@@ -470,30 +482,88 @@ class Ledger:
         )
         return [dict(zip(keys, row, strict=True)) for row in rows]
 
-    def set_dispatch_paused(self, paused: bool) -> None:
+    def search_assignments(self, query: str) -> list[dict[str, str]]:
+        """Search current confirmed assignments by any user-visible ticket field."""
+        needle = unaccent(query)
+        if not needle or not self.path.is_file():
+            return []
         with self.connect() as db:
+            try:
+                rows = db.execute(
+                    """SELECT a.ticket_key, a.transaction_id, a.subscriber_id,
+                              a.service, a.customer_name, a.subscriber_name,
+                              a.assignee, a.created_at
+                       FROM assignments a
+                       WHERE a.onebss_saved = 1
+                         AND a.rowid = (
+                             SELECT MAX(b.rowid) FROM assignments b
+                             WHERE b.ticket_key = a.ticket_key AND b.onebss_saved = 1
+                         )
+                       ORDER BY a.created_at DESC"""
+                ).fetchall()
+            except sqlite3.OperationalError:
+                return []
+        keys = (
+            "ledger_key", "transaction_id", "subscriber_id", "service",
+            "customer_name", "subscriber_name", "assignee", "created_at",
+        )
+        result = [dict(zip(keys, row, strict=True)) for row in rows]
+        return [
+            row for row in result
+            if any(
+                needle in unaccent(row.get(field) or "")
+                for field in (
+                    "transaction_id", "subscriber_id", "customer_name",
+                    "subscriber_name", "service", "assignee",
+                )
+            )
+        ]
+
+    def set_dispatch_paused(self, paused: bool, *, source: str = "Điều khiển app") -> str | None:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS app_controls (
                     control_key TEXT PRIMARY KEY, control_value TEXT NOT NULL
                 )"""
             )
-            db.execute(
-                """INSERT INTO app_controls (control_key, control_value)
-                   VALUES ('dispatch_paused', ?)
-                   ON CONFLICT(control_key) DO UPDATE
-                   SET control_value = excluded.control_value""",
-                ("1" if paused else "0",),
+            previous, _ = self._read_dispatch_pause(db)
+            if previous == paused:
+                return None
+            timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+            message = (
+                f"Trạng thái tạm dừng giao [{source}] {int(previous)} → "
+                f"{int(paused)} lúc {timestamp}."
             )
+            db.executemany(
+                """INSERT INTO app_controls (control_key, control_value) VALUES (?, ?)
+                   ON CONFLICT(control_key) DO UPDATE SET control_value=excluded.control_value""",
+                (("dispatch_paused", str(int(paused))), ("dispatch_pause_last_change", message)),
+            )
+        return message
+
+    @staticmethod
+    def _read_dispatch_pause(db: sqlite3.Connection) -> tuple[bool, str | None]:
+        try:
+            controls = dict(db.execute(
+                """SELECT control_key, control_value FROM app_controls
+                   WHERE control_key IN ('dispatch_paused', 'dispatch_pause_last_change')"""
+            ))
+        except sqlite3.OperationalError as error:
+            if str(error) != "no such table: app_controls":
+                raise
+            return False, None
+        return controls.get("dispatch_paused") == "1", controls.get("dispatch_pause_last_change")
+
+    def dispatch_pause_status(self) -> tuple[bool, str | None]:
+        if not self.path.is_file():
+            return False, None
+        with self.connect() as db:
+            return self._read_dispatch_pause(db)
 
     def dispatch_paused(self) -> bool:
-        if not self.path.is_file():
-            return False
-        with self.connect() as db:
-            try:
-                row = db.execute("SELECT control_value FROM app_controls WHERE control_key='dispatch_paused'").fetchone()
-            except sqlite3.OperationalError:
-                return False
-        return bool(row and row[0] == "1")
+        paused, _ = self.dispatch_pause_status()
+        return paused
 
     def queue_reassignment(self, ledger_key: str, previous: str, requested: str) -> None:
         self.queue_reassignments([(ledger_key, previous)], requested)
@@ -644,15 +714,32 @@ class Ledger:
             assignment, ledger_key=ledger_key, sheet_timestamp=sheet_timestamp
         )
 
+    def project_rotation_owners(self) -> dict[str, str]:
+        prefix = "project_rotation:"
+        with self.connect() as db:
+            return {
+                key.removeprefix(prefix): owner
+                for key, owner in db.execute(
+                    "SELECT control_key, control_value FROM app_controls WHERE control_key GLOB ?",
+                    (prefix + "*",),
+                )
+            }
+
     def mark(self, assignment: Assignment, field: str) -> None:
         if field not in {"onebss_saved", "sheet_saved", "sms_clicked", "dashboard_saved"}:
             raise ValueError(field)
         with self.connect() as db:
-            db.execute(
-                f"UPDATE assignments SET {field} = 1 WHERE ticket_key = ?",
+            changed = db.execute(
+                f"UPDATE assignments SET {field} = 1 WHERE ticket_key = ? AND {field} = 0",
                 (assignment.ledger_key or assignment.ticket.key,),
-            )
+            ).rowcount
             if field == "onebss_saved":
+                if changed and assignment.rotation_key:
+                    db.execute(
+                        """INSERT INTO app_controls (control_key, control_value) VALUES (?, ?)
+                           ON CONFLICT(control_key) DO UPDATE SET control_value=excluded.control_value""",
+                        (f"project_rotation:{assignment.rotation_key}", assignment.assignees[0]),
+                    )
                 db.execute(
                     "DELETE FROM pending_ticket_routes WHERE ticket_key = ?",
                     (assignment.ticket.key,),
@@ -822,7 +909,8 @@ class Ledger:
             rows = db.execute(
                 """
                 SELECT ticket_key, transaction_id, subscriber_id, service,
-                       assignee, sheet_timestamp, labor_province, project_name,
+                       assignee, original_assignee, api_reassignment,
+                       api_previous_assignee, sheet_timestamp, labor_province, project_name,
                        subscriber_name, contract_type, labor_address, rule_row
                 FROM assignments
                 WHERE onebss_saved = 1 AND api_saved = 0
@@ -831,7 +919,8 @@ class Ledger:
             ).fetchall()
         keys = (
             "ticket_key", "transaction_id", "subscriber_id", "service",
-            "assignee", "sheet_timestamp", "labor_province", "project_name",
+            "assignee", "original_assignee", "api_reassignment",
+            "api_previous_assignee", "sheet_timestamp", "labor_province", "project_name",
             "subscriber_name", "contract_type", "labor_address", "rule_row",
         )
         return [dict(zip(keys, row, strict=True)) for row in rows]
@@ -917,7 +1006,10 @@ class Ledger:
         )
         return dict(zip(keys, row, strict=True))
 
-    def reassign(self, ledger_key: str, original_assignee: str, new_assignee: str) -> None:
+    def reassign(
+        self, ledger_key: str, original_assignee: str, new_assignee: str,
+        *, send_to_api: bool = False,
+    ) -> None:
         with self.connect() as db:
             duplicate = db.execute(
                 "SELECT 1 FROM assignments WHERE ticket_key = ? AND assignee = ?",
@@ -936,8 +1028,12 @@ class Ledger:
             db.execute(
                 """
                 UPDATE assignments
-                SET assignee = ?, sheet_saved = 1, dashboard_saved = 1
+                SET assignee = ?, sheet_saved = 1, dashboard_saved = 1,
+                    api_saved = ?, api_reassignment = ?, api_previous_assignee = ?
                 WHERE ticket_key = ? AND original_assignee = ?
                 """,
-                (new_assignee, ledger_key, original_assignee),
+                (
+                    new_assignee, int(not send_to_api), int(send_to_api), current[0],
+                    ledger_key, original_assignee,
+                ),
             )

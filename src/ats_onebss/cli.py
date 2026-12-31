@@ -6,7 +6,9 @@ import csv
 import json
 import os
 import shutil
+import sqlite3
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
@@ -391,6 +393,10 @@ async def collect_plan(
                             if normalize(name) not in excluded
                         ]
                         if not available:
+                            unavailable = [
+                                name for name in project.assignees
+                                if normalize(name) in excluded
+                            ]
                             if project.is_project:
                                 ledger.remember_pending_project(
                                     ticket, project.project_name, project.assignee
@@ -401,7 +407,9 @@ async def collect_plan(
                                 else f"Quy tắc {project.rule_name}"
                             )
                             raise RuleError(
-                                f"{route_label}: nhân sự phụ trách đang nghỉ phép"
+                                f"{route_label}: nhân sự phụ trách không khả dụng "
+                                f"(đang nghỉ phép hoặc tạm nghỉ): "
+                                f"{', '.join(unavailable) or 'chưa xác định'}"
                             )
                         if not project.allow_assignee_outside_group:
                             for assignee in available:
@@ -442,7 +450,8 @@ async def collect_plan(
         manual_assignees,
         monthly_service_assignments,
         planner_skips,
-        5 if isinstance(balance_scores, SheetBalance) and len(tickets) >= 20 else 1,
+        config.batch_size if isinstance(balance_scores, SheetBalance) else 1,
+        project_rotation_owners=getattr(ledger, "project_rotation_owners", dict)(),
     )
     skipped.extend(
         (ticket, reason)
@@ -608,33 +617,43 @@ async def command_plan(config: Config) -> None:
             print(f"Bỏ qua {len(skipped)} phiếu thiếu quy tắc: {config.preview_csv.with_name('preview_skipped.csv')}")
 
 
-async def sync_pending(
-    config: Config, sheet: GoogleSheetClient, ledger: Ledger,
-    dashboard: DashboardClient,
-) -> None:
-    ingest = IngestApiClient.from_environment()
-    pending_api_rows = ledger.pending_ingest_rows()
-    # Rule row numbers are not stable identifiers: in Group DV workbooks they
-    # point to the parent group row and can change when the workbook is edited.
-    # A queued row stores the Google-Sheet/API service name, so use that stable
-    # value to revalidate the API opt-in against the currently active workbook.
+def _api_enabled_services(config: Config) -> set[str]:
     api_flags_by_service: dict[str, list[bool]] = {}
     for rule in load_rules(config.rules_file):
         service_name = normalize(rule.sheet_service or rule.service)
         api_flags_by_service.setdefault(service_name, []).append(rule.send_to_api)
-    api_enabled_services = {
+    return {
         service for service, flags in api_flags_by_service.items()
         if flags and all(flags)
     }
+
+
+def _service_api_enabled(config: Config, service: str) -> bool:
+    return normalize(service) in _api_enabled_services(config)
+
+
+async def sync_ingest_pending(config: Config, ledger: Ledger) -> int:
+    """Send confirmed assignment or reassignment updates through the API outbox."""
+    ingest = IngestApiClient.from_environment()
+    pending_api_rows = ledger.pending_ingest_rows()
+    if not pending_api_rows:
+        return 0
+    # Rule row numbers are unstable in Group DV workbooks. Revalidate API
+    # opt-in against the stable service name stored with the assignment.
+    api_enabled_services = _api_enabled_services(config)
     ingest_pending = [
         row for row in pending_api_rows
         if normalize(row["service"]) in api_enabled_services
     ]
     disabled_api_count = len(pending_api_rows) - len(ingest_pending)
     if disabled_api_count:
+        ledger.mark_ingest_keys({
+            row["ticket_key"] for row in pending_api_rows
+            if normalize(row["service"]) not in api_enabled_services
+        })
         print(
             f"Bỏ qua {disabled_api_count} phiếu chờ API vì cột Gửi API trong Excel "
-            "đang để trống/Không."
+            "đang để trống/Không; đã đóng các dòng này trong hàng đợi API."
         )
     if ingest.enabled and ingest_pending:
         try:
@@ -660,6 +679,16 @@ async def sync_pending(
             # API is an independent sink; keep its durable outbox for retry and
             # do not turn a successful OneBSS/Sheet assignment into a failure.
             print(f"Chưa đồng bộ được API nhận phiếu; sẽ thử lại: {error}")
+    elif ingest_pending:
+        print("API nhận phiếu chưa bật hoặc chưa có token; giữ cập nhật trong hàng đợi.")
+    return len(ingest_pending)
+
+
+async def sync_pending(
+    config: Config, sheet: GoogleSheetClient, ledger: Ledger,
+    dashboard: DashboardClient,
+) -> None:
+    await sync_ingest_pending(config, ledger)
 
     pending = ledger.pending_sheet_rows()
     if pending:
@@ -780,6 +809,28 @@ async def process_available(
             return 0, 0
     completed = 0
     snapshot = await onebss.visible_tickets(refresh=False)
+    # Reconcile rows held over from an earlier cycle. Do not release them on
+    # the initial post-save refresh: OneBSS may still be updating its grid.
+    # Only an explicitly rendered empty assignment grid permits another try.
+    confirm_empty = getattr(onebss, "confirm_no_assignee", None)
+    if confirm_empty and snapshot:
+        for ticket in _unique_tickets(snapshot):
+            if ticket.key not in processed:
+                continue
+            try:
+                if await confirm_empty(ticket):
+                    processed.discard(ticket.key)
+                    print(f"OneBSS xác nhận {ticket.key} chưa có người nhận; tiếp tục xét giao lại.")
+                else:
+                    print(f"{ticket.key} vẫn có người nhận hoặc chưa xác nhận được; giữ để đối soát.")
+            except Exception as error:
+                print(f"Chưa đối soát được {ticket.key}; giữ phiếu: {error}")
+                # The inspection temporarily selects Tất cả. Never continue
+                # planning until the unassigned filter is restored, even if
+                # cleanup in the inspection itself was interrupted.
+                await onebss.ensure_unassigned_filters()
+                await onebss.refresh_tickets()
+        snapshot = await onebss.visible_tickets(refresh=False)
     remember_unassigned = getattr(ledger, "remember_unassigned", None)
     enriched_ticket_cache: dict[str, Ticket] = {}
     if remember_unassigned:
@@ -799,7 +850,7 @@ async def process_available(
     window_number = 0
     while True:
         if getattr(ledger, "dispatch_paused", lambda: False)():
-            print("Đang tạm dừng giao tự động theo yêu cầu trong tab Phiếu chưa giao.")
+            print("Đang tạm dừng giao tự động theo trạng thái đã lưu. Chọn Tiếp tục giao để giao phiếu.")
             return completed, len(skipped_all) + len(detail_failures)
         if config.attendance_calendar_file is not None:
             calendar = load_calendar(config.attendance_calendar_file)
@@ -919,18 +970,23 @@ async def process_available(
             if blocked:
                 blocked_rows = sum(visible_counts[key] for key in blocked)
                 print(
-                    f"OneBSS vẫn còn hiển thị {blocked_rows} dòng vừa xử lý; "
-                    f"tải lại và thử ngay sau {config.error_retry_seconds} giây..."
+                    f"OneBSS vẫn hiển thị {blocked_rows} dòng vừa xử lý; "
+                    "giữ lại để đối soát, không giao hoặc ghi lại tự động."
                 )
-                await asyncio.sleep(config.error_retry_seconds)
-                await onebss.refresh_tickets()
-                if snapshot is not None:
-                    snapshot = await onebss.visible_tickets(refresh=False)
-                snapshot = _merge_ticket_snapshot(snapshot, enriched_ticket_cache)
-                # Business rule: every row that is still returned as Chưa giao
-                # is a new actionable occurrence, even if its identifiers were
-                # assigned earlier (for example, a returned ticket).
-                processed.difference_update(blocked)
+                for ticket in snapshot or []:
+                    if ticket.key in blocked:
+                        detail_failures[ticket.key] = (
+                            ticket, "Phiếu vừa xử lý vẫn hiển thị trên OneBSS; cần đối soát trước khi giao lại."
+                        )
+                if remember_unassigned:
+                    remember_unassigned(snapshot or [], {
+                        key: reason for key, (_ticket, reason) in detail_failures.items()
+                    }, preserve_evaluated_reason=True)
+                window_keys.difference_update(blocked)
+                if read_size is None:
+                    write_skipped(config.preview_csv.with_name("preview_skipped.csv"),
+                                  [*skipped, *detail_failures.values()])
+                    return completed, len(skipped) + len(detail_failures)
                 continue
             if read_size is not None:
                 # Ineligible tickets remain visible; move on to the next
@@ -942,9 +998,11 @@ async def process_available(
                 )
                 continue
             return completed, len(skipped) + len(detail_failures)
-        assignees = assignments[0].assignees
-        batch = [
-            item for item in assignments if item.assignees == assignees
+        first_assignment = assignments[0]
+        assignees = first_assignment.assignees
+        batch = [first_assignment] if first_assignment.rotation_key else [
+            item for item in assignments
+            if item.assignees == assignees and not item.rotation_key
         ][:config.batch_size]
         current_overrides = ledger.manual_overrides()
         if getattr(ledger, "dispatch_paused", lambda: False)():
@@ -1226,7 +1284,8 @@ async def command_sync(config: Config) -> None:
     """Flush completed OneBSS work without opening or changing OneBSS."""
     ledger = Ledger(config.database)
     dashboard = DashboardClient(config)
-    async with BrowserSession(config) as session:
+    browser = BrowserSession(config)
+    async with (nullcontext(browser) if config.sheet_write_method == "api" else browser) as session:
         sheet = GoogleSheetClient(session)
         await sheet.open()
         await sync_pending(config, sheet, ledger, dashboard)
@@ -1236,7 +1295,8 @@ async def command_sync(config: Config) -> None:
 
 
 async def command_calendar_sync(config: Config) -> None:
-    async with BrowserSession(config) as session:
+    browser = BrowserSession(config)
+    async with (nullcontext(browser) if config.sheet_write_method == "api" else browser) as session:
         sheet = GoogleSheetClient(session)
         await sheet.open()
         await sync_attendance_calendar(config, sheet)
@@ -1314,7 +1374,9 @@ async def process_reassignment_command(
         ledger.reassign(
             assignment["ledger_key"], assignment["original_assignee"],
             requested_assignee,
+            send_to_api=_service_api_enabled(config, record["service"]),
         )
+        await sync_ingest_pending(config, ledger)
         await dashboard.complete_reassignment(
             assignment["id"], requested_assignee
         )
@@ -1350,6 +1412,7 @@ async def process_reassignment_command(
 
 async def process_local_reassignment(
     onebss: OneBSSClient, sheet: GoogleSheetClient, ledger: Ledger,
+    config: Config | None = None,
 ) -> bool:
     command = ledger.next_reassignment()
     if not command:
@@ -1373,8 +1436,13 @@ async def process_local_reassignment(
         await onebss.reassign(ticket, record["current_assignee"], requested)
         await sheet.replace_assignee(record, requested)
         ledger.reassign(
-            record["ledger_key"], record["original_assignee"], requested
+            record["ledger_key"], record["original_assignee"], requested,
+            send_to_api=bool(
+                config and _service_api_enabled(config, record["service"])
+            ),
         )
+        if config is not None:
+            await sync_ingest_pending(config, ledger)
         ledger.finish_local_reassignment(int(command["command_id"]))
         await onebss.ensure_unassigned_filters()
         await onebss.refresh_tickets()
@@ -1382,6 +1450,10 @@ async def process_local_reassignment(
     except Exception as error:
         ledger.finish_local_reassignment(int(command["command_id"]), str(error))
         print(f"Giao lại phiếu thất bại: {error}")
+        # Reassignment searches with Giao việc=Tất cả. Never let the normal
+        # dispatch cycle consume that list after a failed reassignment.
+        await onebss.ensure_unassigned_filters()
+        await onebss.refresh_tickets()
     return True
 
 
@@ -1389,7 +1461,14 @@ async def process_manual_unassigned_read(
     config: Config, onebss: OneBSSClient, sheet: GoogleSheetClient, ledger: Ledger,
 ) -> bool:
     """Re-read and evaluate the queue on demand without assigning tickets."""
-    if not ledger.claim_unassigned_read():
+    try:
+        if not ledger.claim_unassigned_read():
+            return False
+    except sqlite3.OperationalError as error:
+        code = getattr(error, "sqlite_errorcode", 0) & 0xff
+        if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+        print("SQLite đang bận khi nhận yêu cầu Đọc phiếu. Sẽ thử lại ở lượt kiểm tra tiếp theo.")
         return False
     try:
         print("Đang đọc lại danh sách phiếu chưa giao theo yêu cầu...")
@@ -1500,7 +1579,7 @@ async def command_watch(config: Config) -> None:
                     await onebss.ensure_unassigned_filters()
                     await onebss.refresh_tickets()
                     processed.clear()
-            if await process_local_reassignment(onebss, sheet, ledger):
+            if await process_local_reassignment(onebss, sheet, ledger, config):
                 continue
             if await process_manual_unassigned_read(config, onebss, sheet, ledger):
                 continue
@@ -1526,9 +1605,8 @@ async def command_watch(config: Config) -> None:
                     config, onebss, sheet, ledger, dashboard, processed,
                     sheet_assignees, balance_scores,
                 )
-                # A returned/re-entered ticket visible in the next scheduled
-                # cycle is a new occurrence and must be eligible again.
-                processed.clear()
+                # Keep still-visible processed identities until a refreshed
+                # unassigned snapshot confirms that they disappeared.
                 print(f"Chu kỳ đã giao {completed} phiếu.")
                 if skipped:
                     print(
@@ -1642,6 +1720,11 @@ def parser() -> argparse.ArgumentParser:
     sub = result.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="Tạo config.toml từ file mẫu")
     sub.add_parser("login", help="Mở trình duyệt để đăng nhập lần đầu")
+    google_login = sub.add_parser("sheets-authorize", help="Cấp quyền OAuth Google Sheets trên máy này")
+    google_login.add_argument("client_file", type=Path, help="Tệp OAuth client loại Desktop app")
+    google_login.add_argument("--token-file", type=Path, help=argparse.SUPPRESS)
+    google_check = sub.add_parser("sheets-check", help="Đọc metadata để kiểm tra kết nối Google Sheets")
+    google_check.add_argument("--url", help="Đường dẫn workbook cần kiểm tra")
     def add_exclude_option(command_parser: argparse.ArgumentParser) -> None:
         command_parser.add_argument(
             "--exclude", action="append", default=[], metavar="TÊN_NHÂN_SỰ",
@@ -1691,6 +1774,30 @@ def main() -> None:
         config_path = region.config_path
         print(f"Đang sử dụng cấu hình {region.name}: {config_path}")
     config = load_config(config_path)
+    if args.command == "sheets-authorize":
+        from .sheets_api import authorize_desktop
+
+        if config.sheet_credentials_file is None:
+            raise SystemExit("Thiếu đường dẫn google_sheet.credentials_file.")
+        try:
+            authorize_desktop(args.client_file, args.token_file or config.sheet_credentials_file)
+        except Exception:
+            raise SystemExit("Không cấp được quyền Google Sheets. Kiểm tra tệp OAuth Desktop và hoàn tất đăng nhập.") from None
+        print("Đã lưu quyền OAuth Google Sheets trên máy này.")
+        return
+    if args.command == "sheets-check":
+        from .sheets_api import SheetsApi, SheetsApiError, spreadsheet_id
+
+        url = args.url or config.sheet_url
+        try:
+            spreadsheet_id(url)
+            client = SheetsApi(url, config.sheet_credentials_file, config.timeout_ms)
+            title = asyncio.run(client.workbook_title())
+        except (ValueError, SheetsApiError) as error:
+            print(json.dumps({"error": str(error)}))
+            raise SystemExit(1) from None
+        print(json.dumps({"title": title}))
+        return
     if args.allow_outside_working_hours:
         config = replace(config, allow_outside_working_hours=True)
         print("Đã bật giao phiếu ngoài giờ làm việc và ngày nghỉ theo lịch.")

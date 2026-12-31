@@ -44,6 +44,7 @@ class ProjectRoute:
     locations: tuple[str, ...] = ()
     subscriber_prefixes: tuple[str, ...] = ()
     assignees: tuple[str, ...] = ()
+    rotation_key: str = ""
 
     @property
     def candidate_assignees(self) -> tuple[str, ...]:
@@ -75,6 +76,7 @@ class ProjectMatch:
     is_project: bool = True
     rule_name: str = ""
     allow_assignee_outside_group: bool = False
+    rotation_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -118,6 +120,7 @@ class Assignment:
     send_to_api: bool = True
     manual_override: bool = False
     count_status: str = ""
+    rotation_key: str = ""
 
     @property
     def points_per_person(self) -> Decimal:

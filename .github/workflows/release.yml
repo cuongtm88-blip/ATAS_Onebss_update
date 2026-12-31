@@ -129,7 +129,7 @@ jobs:
                   for instruction in dis.get_instructions(remote)
                   if instruction.opname == "BUILD_LIST" and instruction.offset < 210
               ]
-              assert keyboard_list_sizes == [2, 2, 2, 2, 1, 5], keyboard_list_sizes
+              assert keyboard_list_sizes == [2, 2, 2, 2, 1], keyboard_list_sizes
               assert all(
                   label in remote.co_consts
                   for label in ("🗂 Phiếu chưa giao", "📖 Đọc phiếu")
